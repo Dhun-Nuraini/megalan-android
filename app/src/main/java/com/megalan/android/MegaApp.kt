@@ -1,0 +1,21 @@
+package com.megalan.android
+
+import android.app.Application
+import android.util.Log
+import java.io.File
+
+/**
+ * Last line of defence against the app closing by itself: an exception on a background thread is written to
+ * crash.log instead of killing the app. (Main-thread errors are logged too, then handled as usual.)
+ */
+class MegaApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            Log.e("MegaLAN", "Uncaught on ${thread.name}", error)
+            runCatching { File(filesDir, "crash.log").appendText("${System.currentTimeMillis()} ${thread.name}\n${Log.getStackTraceString(error)}\n") }
+            if (thread.name == "main") previous?.uncaughtException(thread, error)
+        }
+    }
+}

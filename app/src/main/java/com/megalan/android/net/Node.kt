@@ -1,0 +1,484 @@
+package com.megalan.android.net
+
+import android.content.Context
+import com.megalan.android.Message
+import com.megalan.android.Store
+import com.megalan.android.core.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import java.io.*
+import java.net.*
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.concurrent.thread
+import java.util.concurrent.Semaphore
+
+private const val MCAST = "239.255.77.76"
+private const val DISCOVERY_PORT = 47600
+private const val DEFAULT_TCP_PORT = 47601
+private const val TIMEOUT_MS = 10_000
+private const val IDLE_MS = 18_000
+private const val PEER_TTL_MS = 60_000L
+
+data class Peer(val id: String, val name: String, val host: String, val port: Int,
+                val connected: Boolean = false, val safety: String = "", val lastSeen: Long = 0,
+                val signPub: ByteArray? = null)
+
+/** Who is typing now; each entry expires on its own. */
+object Typing {
+    val until = MutableStateFlow<Map<String, Long>>(emptyMap())
+    fun set(id: String, on: Boolean) = until.update { if (on) it + (id to System.currentTimeMillis() + 6_000) else it - id }
+}
+
+/** Shared with the UI. */
+object LanState {
+    val peers = MutableStateFlow<Map<String, Peer>>(emptyMap())
+    val status = MutableStateFlow("Stopped")
+}
+
+internal class Channel(val socket: Socket, val input: DataInputStream, val output: DataOutputStream, val auth: AuthResult) {
+    private val seen = object : LinkedHashMap<String, Unit>() {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Unit>?) = size > 1024
+    }
+
+    // The lock keeps the nonce counter and the bytes on the wire in the same order.
+    @Synchronized fun send(type: String, body: Map<String, Any?> = emptyMap()) =
+        output.writeFrame(auth.session.encrypt(Protocol.pack(type, body)))
+
+    private val replies = LinkedBlockingQueue<Pair<String, Map<String, Any?>>>(2048)
+
+    // The read loop must never block on a write, or two busy ends can stall each other.
+    private val writer = thread(isDaemon = true) {
+        try {
+            while (true) { val (type, body) = replies.take(); send(type, body) }
+        } catch (e: Exception) { close() }
+    }
+
+    fun post(type: String, body: Map<String, Any?> = emptyMap()) {
+        if (!replies.offer(type to body)) close()
+    }
+
+    fun receive(): Envelope {
+        val env = Protocol.unpack(auth.session.decrypt(input.readFrame(Protocol.MAX_FRAME + 64)))
+        if (env.type in Protocol.PRE_AUTH) throw ProtocolError("pre-auth message on secure channel")
+        if (seen.put(env.id.hex(), Unit) != null) throw ProtocolError("duplicate message id")
+        return env
+    }
+
+    fun close() { writer.interrupt(); runCatching { socket.close() } }
+}
+
+class Node(private val identity: Identity, private val name: String, private val store: Store,
+           private val notify: (title: String, text: String, chat: String?) -> Unit,
+           context: Context, busy: (Boolean) -> Unit, callHooks: CallHooks) {
+    private val prefs = { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> android.util.Log.e("MegaLAN", "background task failed", e) })
+    private val channels = ConcurrentHashMap<String, Channel>()
+    private val handshakes = Semaphore(8)
+    private val flushLocks = ConcurrentHashMap<String, Any>()
+    private val connecting = ConcurrentHashMap.newKeySet<String>()
+    private var server: ServerSocket? = null
+    private var udp: MulticastSocket? = null
+    private var tcpPort = 0
+    val games = GameManager(scope, store, { channels[it] }, notify)
+
+    init { store.myId = identity.peerId; store.changed() }   // screens re-read once the id is known
+    val remote = RemoteControl(scope, { channels[it] }, { calls.active })
+    val calls = CallManager(context, store, scope, { channels[it] }, callHooks, { Remote.state.value.peer != null },
+        { prefs().getString("status", null) == "DO_NOT_DISTURB" })
+    val transfers = Transfers(context, store, scope, { channels[it] }, ::reconnect, notify, busy)
+
+    fun start() {
+        val tcp = runCatching { ServerSocket(DEFAULT_TCP_PORT) }.getOrElse { ServerSocket(0) }
+        server = tcp
+        tcpPort = tcp.localPort
+        val socket = MulticastSocket(null as SocketAddress?).apply {
+            reuseAddress = true
+            bind(InetSocketAddress(DISCOVERY_PORT))
+            broadcast = true
+        }
+        udp = socket
+        adapters().forEach { nic ->
+            runCatching { socket.joinGroup(InetSocketAddress(MCAST, DISCOVERY_PORT), nic) }
+        }
+        scope.launch { acceptLoop(tcp) }
+        scope.launch { receiveLoop(socket) }
+        scope.launch { announceLoop() }
+        scope.launch { keepaliveLoop() }
+        scope.launch { deliveryLoop() }
+        LanState.status.value = "Listening on port $tcpPort"
+        transfers.start()
+    }
+
+    fun stop() {
+        transfers.stop()
+        remote.stopNow()
+        calls.stopNow()
+        games.stopNow()
+        scope.cancel()
+        runCatching { server?.close() }
+        udp?.close()
+        channels.values.forEach { it.close() }
+        channels.clear()
+        LanState.peers.value = emptyMap()
+        LanState.status.value = "Stopped"
+    }
+
+    private fun adapters(): List<NetworkInterface> = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList().filter { nic ->
+            nic.isUp && !nic.isLoopback && nic.inetAddresses.toList().any { it is Inet4Address }
+        }
+    }.getOrDefault(emptyList())
+
+    // -- discovery
+    private fun announce(targets: List<InetAddress>) {
+        val socket = udp ?: return
+        val packet = Announcements.build(identity, name, tcpPort)
+        for (t in targets) runCatching { socket.send(DatagramPacket(packet, packet.size, t, DISCOVERY_PORT)) }
+    }
+
+    private suspend fun announceLoop() {
+        var round = 0
+        while (scope.isActive) {
+            // Includes each adapter's own broadcast address, which also covers the phone's hotspot.
+            val broadcasts = adapters().flatMap { n -> n.interfaceAddresses.mapNotNull { it.broadcast } }
+            announce(broadcasts + InetAddress.getByName(MCAST) + InetAddress.getByName("255.255.255.255"))
+            val cutoff = System.currentTimeMillis() - PEER_TTL_MS
+            LanState.peers.update { all -> all.filterValues { it.connected || it.lastSeen > cutoff } }
+            // The PC uses these beacons to show presence, so match its 5 second interval.
+            delay(if (++round < 3) 700L else (4_000L..6_000L).random())
+        }
+    }
+
+    private fun receiveLoop(socket: MulticastSocket) {
+        val buffer = ByteArray(Announcements.MAX_DATAGRAM + 1)
+        while (scope.isActive) {
+            try {
+                val packet = DatagramPacket(buffer, buffer.size)
+                socket.receive(packet)
+                val a = Announcements.parse(buffer.copyOf(packet.length))
+                if (a.peerId == identity.peerId) continue
+                val isNew = a.peerId !in LanState.peers.value
+                val host = packet.address.hostAddress ?: continue
+                remember(a.peerId, a.name, host, a.port, a.signPub)
+                if (store.contact(a.peerId) != null) store.address(a.peerId, host, a.port)
+                if (isNew) announce(listOf(packet.address))
+            } catch (e: Exception) {
+                if (socket.isClosed) return   // otherwise: a bad datagram, drop it
+            }
+        }
+    }
+
+    private fun remember(id: String, name: String, host: String, port: Int, signPub: ByteArray) =
+        LanState.peers.update { all ->
+            val old = all[id]
+            all + (id to Peer(id, name, host, port, old?.connected ?: false, old?.safety ?: "",
+                System.currentTimeMillis(), signPub))
+        }
+
+    // -- user actions (safe to call from the screen)
+    fun requestContact(peer: Peer) {
+        scope.launch {
+            val key = peer.signPub ?: return@launch
+            store.requestContact(peer.id, key, peer.name, peer.host, peer.port, name)
+            flush(peer.id)
+        }
+    }
+
+    fun respond(id: String, accept: Boolean) {
+        scope.launch { store.respond(id, accept); flush(id) }
+    }
+
+    val myId get() = identity.peerId
+
+    fun send(id: String, text: String, replyTo: Message? = null, forwarded: Boolean = false) {
+        scope.launch {
+            val ref = replyTo?.let { store.ref(myId, it) }
+            if (store.send(id, text, ref, forwarded)) flushChat(id)
+        }
+    }
+
+    fun edit(peer: String, id: String, text: String) { scope.launch { store.edit(peer, id, text); flushChat(peer) } }
+    fun delete(peer: String, id: String, everyone: Boolean) { scope.launch { store.delete(peer, id, everyone); flushChat(peer) } }
+    fun react(peer: String, id: String, emoji: String) { scope.launch { store.react(myId, peer, id, emoji); flushChat(peer) } }
+    fun pin(peer: String, id: String) { scope.launch { store.togglePin(myId, peer, id); flushChat(peer) } }
+
+    private fun flushChat(chat: String) = store.targets(chat).forEach { flush(it) }
+
+    fun createGroup(name: String) { scope.launch { store.groups.create(identity, name) } }
+
+    fun changeGroup(gid: String, kind: String, args: Map<String, Any?> = emptyMap()) {
+        scope.launch {
+            try { store.groups.change(identity, gid, kind, args).forEach { flush(it) } }
+            catch (e: GroupError) { LanState.status.value = e.message ?: "Not allowed" }
+        }
+    }
+
+    fun answerInvite(gid: String, accept: Boolean) {
+        scope.launch { store.groups.respond(identity, gid, accept).forEach { flush(it) } }
+    }
+
+    fun addMember(gid: String, contactId: String) {
+        scope.launch {
+            val key = store.publicKey(contactId) ?: return@launch
+            val name = store.contact(contactId)?.name.orEmpty()
+            changeGroup(gid, "ADD", mapOf("member" to contactId, "pub" to key, "name" to name))
+        }
+    }
+
+    /** Never stored or queued: an offline contact just does not see it. */
+    fun typing(id: String, on: Boolean) {
+        scope.launch {
+            val state = if (on) "typing" else "idle"
+            val body = if (id.startsWith("g:")) mapOf("gid" to id.drop(2), "state" to state) else mapOf("state" to state)
+            for (peer in store.targets(id))
+                if (id.startsWith("g:") || store.contact(peer)?.state == "ACCEPTED") channels[peer]?.post("CHAT_STATE", body)
+        }
+    }
+
+    fun unblock(id: String) { scope.launch { store.unblock(id) } }
+
+    fun removeContact(id: String) {
+        scope.launch { channels[id]?.close(); store.removeContact(id) }
+    }
+
+    fun block(id: String) {
+        scope.launch { store.block(id); channels[id]?.close() }
+    }
+
+    // -- delivery
+    private fun flush(id: String) {
+        synchronized(flushLocks.getOrPut(id) { Any() }) {
+            if (store.contact(id)?.state == "BLOCKED" || !store.hasWork(id)) return
+            val ch = channels[id] ?: run { reconnect(id); return }
+            runCatching {
+                for (op in store.ops(id)) {
+                    ch.send(op.kind, op.body)
+                    store.removeOp(op.rowId)
+                    if (op.kind == "GROUP_MSG") store.groupDelivered(op.body["mid"] as String)
+                }
+                if (store.contact(id)?.state == "ACCEPTED") {
+                    for (m in store.pending(id)) {
+                        val extra = buildMap<String, Any?> {
+                            m.replyTo?.let { put("reply_to", it) }
+                            if (m.forwarded) put("fwd", true)
+                        }
+                        ch.send("MSG", mapOf<String, Any?>("mid" to m.id, "text" to m.body) + extra)
+                        store.markSent(m.id)   // handed to the channel; DELIVERED needs the PC's ACK
+                    }
+                }
+            }.onFailure { ch.close() }
+        }
+    }
+
+    private fun reconnect(id: String) {
+        if (channels.containsKey(id) || connecting.contains(id)) return
+        val live = LanState.peers.value[id]
+        val saved = store.contact(id)   // group members need not be contacts
+        val host = live?.host ?: saved?.host ?: return
+        connect(host, live?.port ?: saved?.port ?: DEFAULT_TCP_PORT, id)
+    }
+
+    private suspend fun deliveryLoop() {
+        while (scope.isActive) {
+            delay(5_000)
+            for (c in store.contacts()) {
+                if (c.state == "BLOCKED") continue
+                if (c.state == "ACCEPTED" && c.id in LanState.peers.value) reconnect(c.id)
+                flush(c.id)
+            }
+            val contacts = store.contacts().map { it.id }.toSet()
+            store.peersWithOps().filter { it !in contacts }.forEach { flush(it) }
+        }
+    }
+
+    // -- connections
+    fun connect(host: String, port: Int = DEFAULT_TCP_PORT, expected: String? = null) {
+        if (expected != null && !connecting.add(expected)) return
+        scope.launch {
+            val socket = Socket()
+            try {
+                LanState.status.value = "Connecting to $host…"
+                socket.connect(InetSocketAddress(host, port), TIMEOUT_MS)
+                socket.soTimeout = TIMEOUT_MS
+                val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+                val auth = Handshake.initiate(input, output, identity, name, expected)
+                expected?.let { connecting.remove(it) }
+                serve(Channel(socket, input, output, auth), port)
+            } catch (e: Exception) {
+                socket.close()
+                LanState.status.value = "Could not connect: ${e.message}"
+            } finally {
+                expected?.let { connecting.remove(it) }
+            }
+        }
+    }
+
+    private fun acceptLoop(tcp: ServerSocket) {
+        while (scope.isActive) {
+            val socket = runCatching { tcp.accept() }.getOrNull() ?: if (tcp.isClosed) return else continue
+            if (!handshakes.tryAcquire()) { socket.close(); continue }
+            scope.launch {
+                var held = true
+                try {
+                    socket.soTimeout = TIMEOUT_MS
+                    val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                    val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+                    val auth = Handshake.respond(input, output, identity, name)
+                    handshakes.release(); held = false
+                    serve(Channel(socket, input, output, auth), DEFAULT_TCP_PORT)
+                } catch (e: Exception) {
+                    socket.close()
+                } finally {
+                    if (held) handshakes.release()
+                }
+            }
+        }
+    }
+
+    private fun serve(ch: Channel, port: Int) {
+        val id = ch.auth.peerId
+        if (id == identity.peerId || store.contact(id)?.state == "BLOCKED") { ch.close(); return }
+        channels.put(id, ch)?.close()
+        ch.socket.soTimeout = IDLE_MS
+        val host = ch.socket.inetAddress.hostAddress.orEmpty()
+        remember(id, ch.auth.name, host, LanState.peers.value[id]?.port ?: port, ch.auth.signPub)
+        val safety = safetyNumber(identity.signPublic, ch.auth.signPub)
+        LanState.peers.update { all -> all + (id to all.getValue(id).copy(connected = true, safety = safety)) }
+        LanState.status.value = "Secure connection with ${ch.auth.name.ifBlank { id.take(8) }}"
+        try {
+            if (store.contact(id)?.state == "ACCEPTED") sendProfile(ch)
+            // Off the read loop, so a large queue cannot stall incoming data.
+            for (g in store.groups.joinedWith(id))   // compare histories so either side can catch up
+                ch.post("GROUP_HAVE", mapOf("gid" to g.id, "seq" to g.group.seq))
+            scope.launch { flush(id) }
+            while (scope.isActive) {
+                val env = ch.receive()
+                if (env.type == "BYE" || store.contact(id)?.state == "BLOCKED") break
+                handle(ch, env, port)
+            }
+        } catch (e: Exception) {
+            // Timeout, closed socket or bad data all end the channel.
+        } finally {
+            ch.close()
+            if (channels.remove(id, ch)) {
+                LanState.peers.update { all -> all[id]?.let { all + (id to it.copy(connected = false)) } ?: all }
+                transfers.disconnected(id)
+                remote.disconnected(id)
+                calls.disconnected(id)
+                games.disconnected(id)
+                LanState.status.value = "Disconnected from ${ch.auth.name.ifBlank { id.take(8) }}"
+            }
+        }
+    }
+
+    private fun sendProfile(ch: Channel) {
+        val p = prefs()
+        ch.post("PROFILE", mapOf("name" to name, "status" to (p.getString("status", null) ?: "AVAILABLE"),
+            "status_message" to p.getString("status_message", "").orEmpty(), "about" to p.getString("about", "").orEmpty()))
+    }
+
+    fun publishProfile() {
+        scope.launch { for ((id, ch) in channels) if (store.contact(id)?.state == "ACCEPTED") sendProfile(ch) }
+    }
+
+    private fun handle(ch: Channel, env: Envelope, port: Int) {
+        val id = ch.auth.peerId
+        val body = env.body
+        when (env.type) {
+            "PING" -> ch.post("PONG")
+            "CONTACT_REQUEST" -> {
+                val from = (body["name"] as? String)?.ifBlank { null } ?: ch.auth.name.ifBlank { id.take(8) }
+                val host = ch.socket.inetAddress.hostAddress.orEmpty()
+                val known = LanState.peers.value[id]?.port ?: port
+                if (store.incomingRequest(id, ch.auth.signPub, from, host, known))
+                    notify(from, "wants to add you to their contacts", null)
+                scope.launch { flush(id) }
+            }
+            "CONTACT_ACCEPT", "CONTACT_DECLINE" -> {
+                store.remoteResponse(id, env.type == "CONTACT_ACCEPT")
+                if (store.contact(id)?.state == "ACCEPTED") { sendProfile(ch); scope.launch { flush(id) } }
+            }
+            "MSG" -> {
+                if (store.contact(id)?.state != "ACCEPTED") return
+                val mid = body["mid"] as String
+                val text = body["text"] as String
+                val replyTo = store.localId(myId, id, body["reply_to"] as? String)?.let { body["reply_to"] as String }
+                if (store.receive(id, mid, text, replyTo, body["fwd"] == true)) notify(store.contact(id)?.name ?: id.take(8), text.take(200), id)
+                ch.post("MSG_ACK", mapOf("mid" to mid))   // also for duplicates
+            }
+            "MSG_ACK" -> store.markDelivered(id, body["mid"] as String)
+            "PROFILE" -> if (store.contact(id)?.state == "ACCEPTED") {
+                store.rename(id, body["name"] as String)
+                store.profile(id, body["status"] as? String ?: "AVAILABLE", body["status_message"] as? String ?: "",
+                    body["about"] as? String ?: "")
+            }
+            "GROUP_OP" -> onGroupOp(ch, body["op"] as ByteArray)
+            "GROUP_HAVE" -> {
+                val gid = body["gid"] as String
+                val group = store.groups.state(gid)
+                val have = body["seq"] as Long
+                if (group != null && id in group.members && group.seq > have)
+                    store.groups.history(gid, have).forEach { ch.post("GROUP_OP", mapOf("op" to it)) }
+            }
+            "GROUP_MSG" -> onGroupMessage(ch, body)
+            "MOD_DELETE" -> store.moderate(id, body["gid"] as String, body["ref"] as String)
+            "MSG_EDIT", "MSG_DELETE", "REACT", "PIN", "CHAT_STATE" -> if (store.mayTalk(id)) when (env.type) {
+                "MSG_EDIT" -> store.remoteEdit(id, body["mid"] as String, body["rev"] as Long, body["text"] as String)
+                "MSG_DELETE" -> store.remoteDelete(id, body["mid"] as String)
+                "REACT" -> store.remoteReaction(myId, id, body["ref"] as String, body["emoji"] as String, body["on"] as Boolean)
+                "PIN" -> store.remotePin(myId, id, body["ref"] as String, body["on"] as Boolean, body["at"] as Long)
+                else -> {
+                    val gid = body["gid"] as? String
+                    if (gid == null) Typing.set(id, body["state"] == "typing")
+                    else if (store.groups.state(gid)?.members?.containsKey(id) == true)
+                        Typing.set("g:$gid", body["state"] == "typing")
+                }
+            }
+            "GAME_INVITE", "GAME_REPLY", "GAME_MOVE", "GAME_STATE", "GAME_END" -> games.handle(ch, env)
+            else -> if (env.type.startsWith("FT_")) transfers.handle(ch, env)
+            else if (env.type.startsWith("RA_") || env.type.startsWith("CALL_")) {
+                if (store.contact(id)?.state == "ACCEPTED") {
+                    val screen = body["mode"] == "SCREEN"
+                    // A screen session belongs to remote control; everything else on a call id to the call manager.
+                    if (env.type.startsWith("RA_") || screen || (env.type != "CALL_INVITE" && !calls.owns(body["cid"]))) remote.handle(ch, env)
+                    else calls.handle(ch, env)
+                }
+            }
+            // Other features arrive in later stages.
+        }
+    }
+
+    private fun onGroupOp(ch: Channel, raw: ByteArray) {
+        val from = ch.auth.peerId
+        val op = try { Group.parse(raw) } catch (e: GroupError) { return }
+        val known = store.groups.state(op.gid)
+        // Only contacts may introduce a new group, or speak for one they are not in.
+        if ((known == null || from !in known.members) && store.contact(from)?.state != "ACCEPTED") return
+        val change = store.groups.applyRemote(raw) ?: return
+        if (change.isMember && !change.wasMember)
+            notify(change.name, if (change.invited) "You are invited to this group" else "You were added to this group", "g:${change.gid}")
+        else if (change.wasMember && !change.isMember) notify(change.name, "You are no longer in this group", null)
+    }
+
+    private fun onGroupMessage(ch: Channel, body: Map<String, Any?>) {
+        val from = ch.auth.peerId
+        val gid = body["gid"] as String
+        val group = store.groups.state(gid) ?: return
+        if (!store.groups.joined(gid) || !group.can(from, "SEND_MESSAGES")) return
+        val mid = body["mid"] as String
+        val text = body["text"] as String
+        val replyTo = store.localId(myId, "g:$gid", body["reply_to"] as? String)?.let { body["reply_to"] as String }
+        if (store.receiveGroup(gid, from, mid, text, replyTo, body["fwd"] == true))
+            notify(group.name, "${store.groups.nameOf(gid, from)}: ${text.take(200)}", "g:$gid")
+    }
+
+    private suspend fun keepaliveLoop() {
+        while (scope.isActive) {
+            delay(5_000)
+            channels.values.forEach { ch -> runCatching { ch.send("PING") }.onFailure { ch.close() } }
+        }
+    }
+}

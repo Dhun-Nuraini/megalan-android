@@ -1,0 +1,385 @@
+package com.megalan.android.net
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.*
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import com.megalan.android.Store
+import com.megalan.android.core.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.TreeMap
+import kotlin.concurrent.thread
+
+enum class CallPhase { IDLE, CALLING, RINGING, CONNECTING, CONNECTED, ENDED }
+
+data class CallState(
+    val cid: String = "", val peer: String = "", val name: String = "",
+    val incoming: Boolean = false, val video: Boolean = false,
+    val phase: CallPhase = CallPhase.IDLE, val reason: String = "",
+    val muted: Boolean = false, val hold: Boolean = false,
+    val speaker: Boolean = false, val remoteHold: Boolean = false, val remoteMuted: Boolean = false,
+    val startedAt: Long = 0, val reconnecting: Boolean = false, val lossPercent: Int = 0,
+)
+
+object CallBus {
+    val state = MutableStateFlow(CallState())
+    val level = MutableStateFlow(0f)
+}
+
+/** What the Android service provides to a call: ringing, the audio mode and foreground service types. */
+interface CallHooks {
+    fun ring(name: String, video: Boolean)
+    fun stopRing()
+    fun missed(name: String)
+    fun callMode(on: Boolean)
+    fun speaker(on: Boolean)
+}
+
+private const val RING_MS = 45_000L
+private const val CONNECT_MS = 12_000L
+private const val STALL_MS = 3_000L
+private const val DEAD_MS = 15_000L
+
+/** Reorders 20 ms frames, conceals gaps and counts loss. */
+private class Jitter {
+    private val frames = TreeMap<Long, ByteArray>()
+    private var next = -1L
+    private var last: ByteArray? = null
+    private var gaps = 0
+    private var total = 0
+    val lossPercent get() = if (total == 0) 0 else gaps * 100 / total
+
+    @Synchronized fun push(index: Long, pcm: ByteArray) {
+        if (next >= 0 && index < next) return          // too late
+        frames[index] = pcm
+        while (frames.size > 40) frames.pollFirstEntry()
+    }
+
+    /** The next frame to play, or null when we should wait. */
+    @Synchronized fun pop(): ByteArray? {
+        if (next < 0) {
+            if (frames.size < 3) return null           // a little pre-buffer
+            next = frames.firstKey()
+        }
+        val have = frames.remove(next)
+        if (have != null) { next++; total++; last = have; return have }
+        if (frames.size >= 3) {                        // newer frames are waiting: this one is lost
+            next++; total++; gaps++
+            return ByteArray(Media.FRAME_BYTES)   // silence for a lost frame
+        }
+        return null
+    }
+
+    @Synchronized fun resetStats() { gaps = 0; total = 0 }
+}
+
+/** One-to-one voice and video calls (communication/call_manager.py, media_engine.py). */
+class CallManager internal constructor(
+    private val context: Context,
+    private val store: Store,
+    private val scope: CoroutineScope,
+    private val channel: (String) -> Channel?,
+    private val hooks: CallHooks,
+    private val busyElsewhere: () -> Boolean,
+    private val doNotDisturb: () -> Boolean,
+) {
+    private class Live(val cid: String, val peer: String, val ch: Channel, val incoming: Boolean, val video: Boolean) {
+        val socket = DatagramSocket(0)
+        val protector: Media.Protector
+        @Volatile var remote: Pair<InetAddress, Int>? = null
+        @Volatile var heard = false
+        @Volatile var established = false
+        @Volatile var lastPacket = System.currentTimeMillis()
+        @Volatile var closed = false
+        @Volatile var muted = false
+        @Volatile var hold = false
+        @Volatile var peerLoss = 0
+        val jitter = Jitter()
+        var audioTs = 0L
+        val jobs = ArrayList<Job>()
+        var hello: Job? = null
+        val workers = ArrayList<Thread>()
+
+        init {
+            val (send, receive) = Media.keys(ch.auth.mediaSecret, cid, !incoming)
+            protector = Media.Protector(send, receive, cid)
+        }
+
+        fun udp(kind: Int, payload: ByteArray) {
+            val (host, port) = remote ?: return
+            runCatching {
+                val data = protector.protect(kind, payload)
+                socket.send(DatagramPacket(data, data.size, host, port))
+            }
+        }
+    }
+
+    @Volatile private var live: Live? = null
+    private val serial = Dispatchers.IO.limitedParallelism(1)
+    private fun act(block: () -> Unit) { scope.launch(serial) { runCatching(block) } }
+    private fun update(change: (CallState) -> CallState) { CallBus.state.value = change(CallBus.state.value) }
+
+    fun owns(cid: Any?) = live?.cid == cid && cid != null
+    val active get() = live != null
+
+    private fun nameOf(peer: String) = store.contact(peer)?.name ?: peer.take(8)
+
+    // -- user actions
+    fun start(peer: String) = act {
+        if (live != null || busyElsewhere()) { LanState.status.value = "You are already in a call or session"; return@act }
+        val ch = channel(peer)
+        if (ch == null || store.contact(peer)?.state != "ACCEPTED") {
+            LanState.status.value = "${nameOf(peer)} is not connected right now"; return@act
+        }
+        val l = Live(Protocol.randomBytes(16).hex(), peer, ch, false, false)
+        live = l
+        CallBus.state.value = CallState(l.cid, peer, nameOf(peer), false, false, CallPhase.CALLING)
+        store.addCall(l.cid, peer, nameOf(peer), false, false)
+        listen(l)
+        ch.post("CALL_INVITE", mapOf("cid" to l.cid, "video" to false, "port" to l.socket.localPort.toLong()))
+        l.jobs += scope.launch { delay(RING_MS); act { if (live === l && !l.established && CallBus.state.value.phase <= CallPhase.RINGING) {
+            l.ch.post("CALL_END", mapOf("cid" to l.cid, "reason" to "no_answer")); end(l, "No answer", "NO_ANSWER") } } }
+    }
+
+    fun accept() = act {
+        val l = live ?: return@act
+        if (!l.incoming || CallBus.state.value.phase != CallPhase.RINGING) return@act
+        hooks.stopRing()
+        update { it.copy(phase = CallPhase.CONNECTING) }
+        listen(l)
+        l.ch.post("CALL_ACCEPT", mapOf("cid" to l.cid, "port" to l.socket.localPort.toLong()))
+        l.jobs += scope.launch { delay(CONNECT_MS); act { if (live === l && !l.established)
+            end(l, "Could not establish a media connection. Check that Windows Firewall allows MegaLAN on this network.", "FAILED") } }
+        startHello(l)
+    }
+
+    fun decline() = act {
+        val l = live ?: return@act
+        hooks.stopRing()
+        if (l.incoming && CallBus.state.value.phase == CallPhase.RINGING) {
+            l.ch.post("CALL_DECLINE", mapOf("cid" to l.cid, "reason" to "declined")); end(l, "", "DECLINED")
+        }
+    }
+
+    fun hangup() = act {
+        val l = live ?: return@act
+        if (l.incoming && CallBus.state.value.phase == CallPhase.RINGING) { decline(); return@act }
+        l.ch.post("CALL_END", mapOf("cid" to l.cid, "reason" to if (l.established) "hangup" else "cancelled"))
+        end(l, "", if (l.established) "COMPLETED" else "CANCELLED")
+    }
+
+    fun dismiss() = act { if (live == null) CallBus.state.value = CallState() }
+
+    private fun sendState(l: Live) = l.ch.post("CALL_STATE", mapOf("cid" to l.cid, "muted" to l.muted,
+        "video" to false, "hold" to l.hold))
+
+    fun setMuted(on: Boolean) = act { live?.let { it.muted = on; update { s -> s.copy(muted = on) }; sendState(it) } }
+
+    fun setHold(on: Boolean) = act {
+        val l = live ?: return@act
+        if (!l.established) return@act
+        l.hold = on
+        update { it.copy(hold = on) }
+        sendState(l)
+    }
+
+    fun setSpeaker(on: Boolean) { hooks.speaker(on); update { it.copy(speaker = on) } }
+
+    fun disconnected(peer: String) = act { live?.takeIf { it.peer == peer }?.let { end(it, "The connection was lost", "FAILED") } }
+
+    fun stopNow() { live?.let { close(it) } }
+
+    // -- signalling
+    internal fun handle(ch: Channel, env: Envelope) = act {
+        val b = env.body
+        val peer = ch.auth.peerId
+        if (env.type == "CALL_INVITE") { onInvite(ch, b); return@act }
+        val l = live ?: return@act
+        if (l.peer != peer || b["cid"] != l.cid) return@act
+        when (env.type) {
+            "CALL_RINGING" -> if (!l.incoming && CallBus.state.value.phase == CallPhase.CALLING)
+                update { it.copy(phase = CallPhase.RINGING) }
+            "CALL_ACCEPT" -> if (!l.incoming && l.remote == null && CallBus.state.value.phase <= CallPhase.RINGING) {
+                val port = b["port"] as Long
+                if (port !in 1L..65535L) return@act
+                l.remote = ch.socket.inetAddress to port.toInt()
+                l.jobs.forEach { it.cancel() }; l.jobs.clear()
+                update { it.copy(phase = CallPhase.CONNECTING) }
+                l.jobs += scope.launch { delay(CONNECT_MS); act { if (live === l && !l.established)
+                    end(l, "Could not establish a media connection. Check that Windows Firewall allows MegaLAN on this network.", "FAILED") } }
+                startHello(l)
+            }
+            "CALL_DECLINE" -> if (!l.incoming) end(l, (b["reason"] as? String)?.let { if (it == "dnd") "Do not disturb is on" else "Declined" } ?: "Declined", "DECLINED")
+            "CALL_BUSY" -> if (!l.incoming) end(l, "Busy in another call", "BUSY")
+            "CALL_END" -> end(l, if (l.incoming && !l.established) "Missed call" else "Call ended",
+                if (l.established) "COMPLETED" else if (l.incoming) "MISSED" else "CANCELLED")
+            "CALL_STATE" -> update { it.copy(remoteMuted = b["muted"] == true, remoteHold = b["hold"] == true) }
+        }
+    }
+
+    private fun onInvite(ch: Channel, b: Map<String, Any?>) {
+        val peer = ch.auth.peerId
+        val cid = b["cid"] as String
+        val port = b["port"] as Long
+        if (b["mode"] == "SCREEN" || port !in 1L..65535L || !cid.matches(Regex("[0-9a-f]{32}"))) return
+        if (store.contact(peer)?.state != "ACCEPTED" || store.callKnown(cid)) return
+        if (live != null || busyElsewhere()) { ch.post("CALL_BUSY", mapOf("cid" to cid)); return }
+        val video = false   // video calls were removed: an invite that asks for video is answered as a voice call
+        if (doNotDisturb()) {
+            store.addCall(cid, peer, nameOf(peer), true, video); store.finishCall(cid, 0, "DECLINED")
+            ch.post("CALL_DECLINE", mapOf("cid" to cid, "reason" to "dnd")); return
+        }
+        val l = Live(cid, peer, ch, true, video)
+        l.remote = ch.socket.inetAddress to port.toInt()
+        live = l
+        CallBus.state.value = CallState(cid, peer, nameOf(peer), true, video, CallPhase.RINGING)
+        store.addCall(cid, peer, nameOf(peer), true, video)
+        ch.post("CALL_RINGING", mapOf("cid" to cid))
+        hooks.ring(nameOf(peer), false)
+        l.jobs += scope.launch { delay(RING_MS + 2_000); act { if (live === l && CallBus.state.value.phase == CallPhase.RINGING) {
+            hooks.stopRing(); end(l, "Missed call", "MISSED") } } }
+    }
+
+    // -- ending
+    private fun close(l: Live) {
+        if (l.closed) return
+        l.closed = true
+        repeat(2) { l.udp(Media.BYE, ByteArray(0)) }
+        l.jobs.forEach { it.cancel() }
+        l.socket.close()
+        l.workers.forEach { it.interrupt() }
+    }
+
+    private fun end(l: Live, reason: String, outcome: String) {
+        if (live !== l) return
+        val started = CallBus.state.value.startedAt
+        val duration = if (started > 0) (System.currentTimeMillis() - started) / 1000 else 0
+        close(l)
+        live = null
+        hooks.stopRing()
+        hooks.callMode(false)
+        store.finishCall(l.cid, duration, outcome)
+        if (outcome == "MISSED") hooks.missed(nameOf(l.peer))
+        update { it.copy(phase = CallPhase.ENDED, reason = reason) }
+        scope.launch { delay(2_500); act { if (live == null) CallBus.state.value = CallState() } }
+    }
+
+    // -- media
+    private fun listen(l: Live) {
+        l.workers += thread(isDaemon = true) {
+            val buffer = ByteArray(Media.MAX_DATAGRAM + 1)
+            while (!l.closed) {
+                try {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    l.socket.receive(packet)
+                    val (kind, payload) = l.protector.open(buffer, packet.length) ?: continue
+                    l.remote = packet.address to packet.port
+                    l.lastPacket = System.currentTimeMillis()
+                    l.heard = true
+                    onMedia(l, kind, payload)
+                } catch (e: Exception) { if (l.closed) return@thread }
+            }
+        }
+    }
+
+    private fun onMedia(l: Live, kind: Int, payload: ByteArray) {
+        when (kind) {
+            Media.HELLO -> if (payload.size == 10 && payload[1].toInt() and 1 == 1 && !l.established) {
+                l.established = true
+                act { if (live === l) connected(l) }
+            }
+            Media.AUDIO -> if (l.established && payload.size == 5 + Media.FRAME_BYTES && payload[4] == 0.toByte()) {
+                val ts = java.nio.ByteBuffer.wrap(payload, 0, 4).int.toLong() and 0xFFFFFFFFL
+                l.jitter.push(ts / Media.FRAME_SAMPLES, payload.copyOfRange(5, payload.size))
+            }
+            Media.PING -> if (payload.size == 9 && payload[0] == 0.toByte()) l.udp(Media.PING, payload.copyOf().also { it[0] = 1 })
+            Media.FEEDBACK -> if (payload.size == 4) l.peerLoss = (java.nio.ByteBuffer.wrap(payload).short.toInt() and 0xFFFF) / 10
+            Media.BYE -> act { if (live === l) end(l, "Call ended", if (l.established) "COMPLETED" else "CANCELLED") }
+        }
+    }
+
+    private fun startHello(l: Live) {
+        l.hello = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                l.udp(Media.HELLO, Media.hello(!l.incoming, l.heard, Protocol.randomBytes(8)))
+                if (l.established) {
+                    val now = System.currentTimeMillis()
+                    l.udp(Media.PING, Media.ping(false, now))
+                    l.udp(Media.FEEDBACK, Media.feedback(l.jitter.lossPercent * 10, 0))
+                    l.jitter.resetStats()
+                    val idle = now - l.lastPacket
+                    update { it.copy(reconnecting = idle > STALL_MS, lossPercent = l.peerLoss) }
+                    if (idle > DEAD_MS) act { if (live === l) end(l, "The call connection was lost", "FAILED") }
+                }
+                delay(if (l.established) 1_000 else 100)
+            }
+        }
+        l.jobs += l.hello!!
+    }
+
+    private fun connected(l: Live) {
+        l.jobs.filter { it !== l.hello }.forEach { it.cancel() }   // the timers; the hello loop keeps running
+        update { it.copy(phase = CallPhase.CONNECTED, startedAt = System.currentTimeMillis()) }
+        hooks.callMode(true)
+        startAudio(l)
+        sendState(l)
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")   // the screens ask for the microphone first
+    private fun startAudio(l: Live) {
+        l.workers += thread(isDaemon = true) {   // microphone
+            val minimum = AudioRecord.getMinBufferSize(Voice.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val record = try {
+                AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, Voice.RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, 8000))
+            } catch (e: Exception) { null }
+            if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+                LanState.status.value = "The microphone is not available: you can listen but not speak"; record?.release(); return@thread
+            }
+            runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId)?.enabled = true }
+            runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId)?.enabled = true }
+            val frame = ByteArray(Media.FRAME_BYTES)
+            try {
+                record.startRecording()
+                while (!l.closed) {
+                    var got = 0
+                    while (got < frame.size && !l.closed) {
+                        val n = record.read(frame, got, frame.size - got)
+                        if (n <= 0) return@thread
+                        got += n
+                    }
+                    var peak = 0
+                    for (i in 0 until frame.size step 2) peak = maxOf(peak, Math.abs(((frame[i].toInt() and 0xFF) or (frame[i + 1].toInt() shl 8)).toShort().toInt()))
+                    CallBus.level.value = peak / 32768f
+                    if (!l.muted && !l.hold) l.udp(Media.AUDIO, Media.audio(l.audioTs, frame))
+                    l.audioTs += Media.FRAME_SAMPLES
+                }
+            } catch (e: Exception) { LanState.status.value = "Microphone error: ${e.message}"
+            } finally { runCatching { record.stop() }; record.release() }
+        }
+        l.workers += thread(isDaemon = true) {   // speaker
+            val size = maxOf(AudioTrack.getMinBufferSize(Voice.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), Media.FRAME_BYTES * 5)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(Voice.RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setBufferSizeInBytes(size).setTransferMode(AudioTrack.MODE_STREAM).build()
+            try {
+                track.play()
+                while (!l.closed) {
+                    val pcm = l.jitter.pop()
+                    if (pcm == null) { Thread.sleep(5); continue }
+                    if (!l.hold) track.write(pcm, 0, pcm.size)   // blocks until there is room, which sets the pace
+                }
+            } catch (e: Exception) {
+            } finally { runCatching { track.stop() }; track.release() }
+        }
+    }
+}

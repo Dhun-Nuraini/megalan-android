@@ -1,0 +1,131 @@
+package com.megalan.android
+
+import android.content.ContentValues
+import com.megalan.android.core.*
+
+class GroupInfo(val id: String, val group: Group, val invite: String, val inviter: String, val unread: Int) {
+    val chat get() = "g:$id"
+}
+
+/** What changed when an operation from someone else was accepted. */
+class GroupChange(val gid: String, val name: String, val wasMember: Boolean, val isMember: Boolean, val invited: Boolean)
+
+private val EVERYONE = Regex("(?<![\\p{L}\\p{N}_])@(?:all|everyone)(?![\\p{L}\\p{N}_])", RegexOption.IGNORE_CASE)
+
+/** Group persistence and actions (messaging/group_service.py). State is always rebuilt by replaying the signed log. */
+class Groups internal constructor(private val store: Store) {
+    private val cache = HashMap<String, Group>()
+
+    @Synchronized fun state(gid: String): Group? {
+        cache[gid]?.let { return it }
+        val ops = history(gid)
+        if (ops.isEmpty()) return null
+        return replay(ops)?.also { cache[gid] = it }
+    }
+
+    private fun replay(ops: List<ByteArray>): Group? = try {
+        Group().also { g -> ops.forEach { g.apply(Group.parse(it)) } }
+    } catch (e: GroupError) { null }
+
+    fun history(gid: String, after: Long = -1): List<ByteArray> =
+        store.query("SELECT op FROM group_ops WHERE gid=? AND seq>CAST(? AS INTEGER) ORDER BY seq", gid, after.toString()) { it.getBlob(0) }
+
+    private fun inviteRow(gid: String) =
+        store.query("SELECT state, inviter FROM group_invites WHERE gid=?", gid) { it.getString(0) to it.getString(1) }.firstOrNull()
+
+    private fun setInvite(gid: String, state: String, inviter: String) {
+        store.writableDatabase.insertWithOnConflict("group_invites", null, ContentValues().apply {
+            put("gid", gid); put("state", state); put("inviter", inviter)
+        }, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun all(): List<GroupInfo> = store.query("SELECT DISTINCT gid FROM group_ops") { it.getString(0) }.mapNotNull { gid ->
+        val g = state(gid) ?: return@mapNotNull null
+        val (invite, inviter) = inviteRow(gid) ?: return@mapNotNull null
+        val unread = store.query("SELECT COUNT(*) FROM messages WHERE peer_id=? AND read=0", "g:$gid") { it.getInt(0) }.first()
+        GroupInfo(gid, g, invite, inviter, unread)
+    }.sortedBy { it.group.name.lowercase() }
+
+    /** I am a member and have accepted any invitation. */
+    fun joined(gid: String) = state(gid)?.members?.containsKey(store.myId) == true && inviteRow(gid)?.first == "ACCEPTED"
+
+    fun joinedWith(peer: String) = all().filter { joined(it.id) && peer in it.group.members }
+
+    fun otherMembers(gid: String) = state(gid)?.members?.keys?.filter { it != store.myId }.orEmpty()
+
+    fun nameOf(gid: String, peer: String): String =
+        store.contact(peer)?.name ?: state(gid)?.members?.get(peer)?.name?.ifBlank { null } ?: peer.take(8)
+
+    fun maySend(gid: String, text: String): Boolean {
+        val g = state(gid) ?: return false
+        return joined(gid) && g.can(store.myId, "SEND_MESSAGES") &&
+            (!EVERYONE.containsMatchIn(text) || g.can(store.myId, "MENTION_ALL"))
+    }
+
+    private fun append(gid: String, group: Group, op: GroupOp, remote: Boolean) {
+        store.writableDatabase.insert("group_ops", null, ContentValues().apply {
+            put("gid", gid); put("seq", op.seq); put("op", op.raw)
+        })
+        cache[gid] = group
+        val row = inviteRow(gid)
+        if (store.myId in group.members) {
+            val byOther = remote && op.actor != store.myId
+            // Being added by someone else is an invitation that has to be accepted first.
+            if (row == null) setInvite(gid, if (byOther) "PENDING" else "ACCEPTED", if (byOther) op.actor else "")
+            else if (row.first == "DECLINED" && byOther) setInvite(gid, "PENDING", op.actor)
+        } else if (row?.first == "ACCEPTED") setInvite(gid, "DECLINED", "")
+        store.changed()
+    }
+
+    /** Accepts an operation from anyone only if it extends our signed log. */
+    @Synchronized fun applyRemote(raw: ByteArray): GroupChange? {
+        val op = try { Group.parse(raw) } catch (e: GroupError) { return null }
+        val old = state(op.gid)
+        if ((old?.seq ?: -1L) >= op.seq) return null
+        val fresh = (if (old == null) Group() else replay(history(op.gid))) ?: return null
+        try { fresh.apply(op) } catch (e: GroupError) { return null }
+        val was = old?.members?.containsKey(store.myId) == true
+        val oldName = old?.name.orEmpty()
+        append(op.gid, fresh, op, true)
+        return GroupChange(op.gid, fresh.name.ifBlank { oldName }, was, store.myId in fresh.members,
+            inviteRow(op.gid)?.first == "PENDING")
+    }
+
+    @Synchronized fun create(identity: Identity, name: String): String? {
+        val clean = cleanName(name)
+        if (clean.isEmpty()) return null
+        val nonce = Protocol.randomBytes(16)
+        val gid = Group.deriveId(identity.signPublic, nonce)
+        val raw = Group.build(identity, null, "CREATE",
+            mapOf("name" to clean, "nonce" to nonce, "pub" to identity.signPublic), gid)
+        val op = Group.parse(raw)
+        append(gid, Group().apply { apply(op) }, op, false)
+        return gid
+    }
+
+    /** Applies my own change (same rules everyone applies) and queues it for the members. Returns who to send to. */
+    @Synchronized fun change(identity: Identity, gid: String, kind: String, args: Map<String, Any?>): List<String> {
+        val current = state(gid) ?: return emptyList()
+        val before = current.members.keys.toSet()
+        val raw = Group.build(identity, current, kind, args)
+        val op = Group.parse(raw)
+        val next = replay(history(gid)) ?: return emptyList()
+        next.apply(op)   // throws GroupError if not allowed
+        append(gid, next, op, false)
+        val targets = (next.members.keys + before - store.myId).toList()
+        if (kind == "ADD") {   // a new member first needs the whole signed history
+            history(gid).dropLast(1).forEach { store.enqueue(args["member"] as String, "GROUP_OP", mapOf("op" to it)) }
+        }
+        targets.forEach { store.enqueue(it, "GROUP_OP", mapOf("op" to raw)) }
+        return targets
+    }
+
+    fun respond(identity: Identity, gid: String, accept: Boolean): List<String> {
+        if (inviteRow(gid)?.first != "PENDING") return emptyList()
+        if (accept) { setInvite(gid, "ACCEPTED", ""); store.changed(); return emptyList() }
+        val targets = change(identity, gid, "LEAVE", emptyMap())
+        setInvite(gid, "DECLINED", "")
+        store.changed()
+        return targets
+    }
+}
