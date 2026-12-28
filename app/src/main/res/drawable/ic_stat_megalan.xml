@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar glyph: a speech bubble with an M cut out of it. Status-bar icons must be a single colour; Android tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M4,3h16a2,2 0 0 1 2,2v11a2,2 0 0 1 -2,2h-9l-5,4v-4h-2a2,2 0 0 1 -2,-2V5a2,2 0 0 1 2,-2zM7,14.5h1.5v-4.2l2.2,2.9h0.6l2.2,-2.9v4.2H15V7.5h-1.4l-2.6,3.4L8.4,7.5H7z" />
+</vector>
