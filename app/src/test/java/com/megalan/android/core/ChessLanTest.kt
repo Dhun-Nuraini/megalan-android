@@ -109,9 +109,10 @@ class ChessLanTest {
         assertNotEquals(ChessFen.uci(p, first), ChessFen.uci(p, avoided))
     }
 
-    @Test fun startingPositionIsEvenAndAdaptiveFollowsRating() {
+       @Test fun startingPositionIsEvenAndAdaptiveFollowsRating() {
         assertEquals(0, ChessAi.evaluate(ChessPosition.initial()))
-        assertEquals("Medium", ChessAi.level("Adaptive", 1000.0).name)
+        assertEquals("Medium", ChessAi.level("Adaptive", 900.0).name)
+        assertEquals("Hard", ChessAi.level("Adaptive", 1000.0).name)
         assertEquals("Expert", ChessAi.level("Adaptive", 1800.0).name)
     }
 }
