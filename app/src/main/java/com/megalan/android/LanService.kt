@@ -11,6 +11,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import com.megalan.android.net.CallHooks
 import com.megalan.android.net.LanState
 import com.megalan.android.net.Node
 
