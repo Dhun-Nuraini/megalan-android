@@ -146,7 +146,7 @@ class GroupCalls internal constructor(
     private fun act(block: () -> Unit) { scope.launch(serial) { runCatching(block).onFailure { android.util.Log.e("MegaLAN", "group call", it) } } }
     private fun update(change: (GroupCallState) -> GroupCallState) { GroupCallBus.state.value = change(GroupCallBus.state.value) }
 
-    val active get() = session != null
+    val active: Boolean get() = session != null
     private val me get() = identity.peerId
     private fun nameOf(peer: String, fallback: String = "") = store.contact(peer)?.name ?: fallback.ifBlank { peer.take(8) }
 

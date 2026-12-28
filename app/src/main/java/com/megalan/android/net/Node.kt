@@ -87,12 +87,12 @@ class Node(private val identity: Identity, private val name: String, private val
     val games = GameManager(scope, store, { channels[it] }, notify, { liveChannel(it) })
 
     init { store.myId = identity.peerId; store.changed() }   // screens re-read once the id is known
-    val remote = RemoteControl(scope, { channels[it] }, { calls.active || groupCalls.active }, { liveChannel(it) })
-    val calls = CallManager(context, store, scope, { channels[it] }, callHooks, { Remote.state.value.peer != null || groupCalls.active },
+    val remote: RemoteControl = RemoteControl(scope, { channels[it] }, { calls.active || groupCalls.active }, { liveChannel(it) })
+    val calls: CallManager = CallManager(context, store, scope, { channels[it] }, callHooks, { Remote.state.value.peer != null || groupCalls.active },
         { prefs().getString("status", null) == "DO_NOT_DISTURB" }, { liveChannel(it) },
         { prefs().getBoolean("ring_forever", true) })
     val transfers = Transfers(context, store, scope, { channels[it] }, ::reconnect, notify, busy)
-    val groupCalls = GroupCalls(identity, store, scope, { channels[it] }, { liveChannel(it) }, callHooks,
+    val groupCalls: GroupCalls = GroupCalls(identity, store, scope, { channels[it] }, { liveChannel(it) }, callHooks,
         { calls.active || Remote.state.value.peer != null },
         { prefs().getString("status", null) == "DO_NOT_DISTURB" }, { name })
 

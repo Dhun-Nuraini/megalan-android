@@ -147,7 +147,7 @@ class CallManager internal constructor(
     private fun update(change: (CallState) -> CallState) { CallBus.state.value = change(CallBus.state.value) }
 
     fun owns(cid: Any?) = live?.cid == cid && cid != null
-    val active get() = live != null
+    val active: Boolean get() = live != null
 
     private fun nameOf(peer: String) = store.contact(peer)?.name ?: peer.take(8)
 
