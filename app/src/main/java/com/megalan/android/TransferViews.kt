@@ -1,0 +1,173 @@
+package com.megalan.android
+
+import android.app.DownloadManager
+import android.content.Intent
+import android.net.Uri
+import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.megalan.android.net.TransferProgress
+import com.megalan.android.net.Transfers
+
+private fun transfers(): Transfers? = LanService.node?.transfers
+
+/** Paperclip button: send files or a folder. Opens a small menu like the Windows attach button. */
+@Composable
+fun AttachButton(peer: String) {
+    var folder by remember { mutableStateOf<Uri?>(null) }
+    var open by remember { mutableStateOf(false) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        if (it.isNotEmpty()) transfers()?.send(peer, it, false)
+    }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder = it }
+    val context = LocalContext.current
+    var captured by remember { mutableStateOf<Pair<java.io.File, Boolean>?>(null) }   // file, is it a video
+    var pending by remember { mutableStateOf<Pair<java.io.File, Boolean>?>(null) }
+    fun newFile(video: Boolean): java.io.File {
+        val dir = java.io.File(context.filesDir, "captured").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        return java.io.File(dir, if (video) "VID_$stamp.mp4" else "IMG_$stamp.jpg")
+    }
+    fun uriOf(f: java.io.File) = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".share", f)
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        pending?.let { (f, v) -> if (ok && f.length() > 0) captured = f to v else f.delete() }; pending = null
+    }
+    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
+        pending?.let { (f, v) -> if (ok && f.length() > 0) captured = f to v else f.delete() }; pending = null
+    }
+    Box {
+        IconAction(Ic.paperclip, "Attach", Pc.muted) { open = true }
+        DropdownMenu(open, { open = false }, containerColor = Pc.raised) {
+            DropdownMenuItem({ Text("Send files", color = Pc.text) }, { open = false; pickFiles.launch(arrayOf("*/*")) }, leadingIcon = { Ico(Ic.file, Pc.muted, 20.dp) })
+            DropdownMenuItem({ Text("Take a photo", color = Pc.text) }, { open = false; val f = newFile(false); pending = f to false; runCatching { takePicture.launch(uriOf(f)) } }, leadingIcon = { Ico(Ic.camera, Pc.muted, 20.dp) })
+            DropdownMenuItem({ Text("Record a video", color = Pc.text) }, { open = false; val f = newFile(true); pending = f to true; runCatching { takeVideo.launch(uriOf(f)) } }, leadingIcon = { Ico(Ic.video, Pc.muted, 20.dp) })
+            DropdownMenuItem({ Text("Send folder", color = Pc.text) }, { open = false; pickFolder.launch(null) }, leadingIcon = { Ico(Ic.folder, Pc.muted, 20.dp) })
+        }
+    }
+    captured?.let { (file, video) ->
+        AlertDialog(
+            onDismissRequest = { file.delete(); captured = null }, containerColor = Pc.panel,
+            title = { Text(if (video) "Send this video?" else "Send this photo?", color = Pc.text) },
+            text = { MediaPreview(Uri.fromFile(file), if (video) MediaKind.VIDEO else MediaKind.IMAGE) },
+            confirmButton = { PrimaryButton("Send", Ic.send) { transfers()?.sendCaptured(peer, file); captured = null } },
+            dismissButton = { TextButton({ file.delete(); captured = null }) { Text("Discard", color = Pc.muted) } },
+        )
+    }
+    folder?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { folder = null }, containerColor = Pc.panel,
+            title = { Text("Send this folder?", color = Pc.text) },
+            text = { Text(uri.lastPathSegment?.substringAfterLast(':').orEmpty(), color = Pc.muted) },
+            confirmButton = { PrimaryButton("Send", Ic.upload) { transfers()?.send(peer, listOf(uri), true); folder = null } },
+            dismissButton = { TextButton({ folder = null }) { Text("Cancel", color = Pc.muted) } },
+        )
+    }
+}
+
+/** One-line summary above the composer while uploads are running. */
+@Composable
+fun UploadStatus(list: List<Transfer>) {
+    val sending = list.count { it.out && it.state in setOf("SCANNING", "WAITING", "SENDING", "VERIFYING") }
+    val queued = list.count { it.out && it.state == "QUEUED" }
+    if (sending + queued == 0) return
+    Row(Modifier.fillMaxWidth().background(Pc.accentBg).padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Ico(Ic.upload, Pc.accent, 16.dp); Text("$sending uploading · $queued queued", Modifier.padding(start = 8.dp), color = Pc.accent, fontSize = 12.sp)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TransferCard(t: Transfer) {
+    val context = LocalContext.current
+    val progress by TransferProgress.all.collectAsState()
+    var renaming by remember { mutableStateOf<String?>(null) }
+    val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) { transfers()?.remove(t.id); transfers()?.send(t.chat, listOf(it), false) }
+    }
+    val p = progress[t.id]
+    fun size(n: Long) = Formatter.formatShortFileSize(context, n)
+    val failed = t.state in setOf("FAILED", "REJECTED", "CANCELLED")
+
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (t.out) Alignment.End else Alignment.Start) {
+        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(Pc.card).border(1.dp, Pc.border, RoundedCornerShape(14.dp)).padding(12.dp)) {
+            val media = mediaUri(t)
+            val mk = mediaKindOf(t.name)
+            if (media != null && mk != null) Box(Modifier.padding(bottom = 10.dp)) {
+                if (mk == MediaKind.AUDIO) AudioPill(media, t.name) else MediaPreview(media, mk)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Pc.accentBg), contentAlignment = Alignment.Center) { Ico(kindIcon(t.kind, t.name), Pc.accent, 22.dp) }
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    OneLine(t.name, Pc.text, 14, FontWeight.SemiBold)
+                    if (t.chat.startsWith("g:")) OneLine((if (t.out) "To " else "From ") + Store.get(context).groups.nameOf(t.chat.drop(2), t.peer), Pc.muted, 12)
+                    val detail = if (t.kind == "FOLDER") "Folder · ${t.files} files · " else ""
+                    OneLine(detail + size(t.size), Pc.muted, 12)
+                }
+                Ico(if (t.out) Ic.upload else Ic.download, Pc.muted, 18.dp)
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val (label, color) = when {
+                    t.state == "COMPLETED" -> "Completed" to Pc.ok
+                    failed -> t.state.lowercase().replaceFirstChar { it.uppercase() } to Pc.danger
+                    t.state == "CONFLICT" -> "Name conflict" to Pc.warn
+                    else -> t.state.lowercase().replaceFirstChar { it.uppercase() } to Pc.accent
+                }
+                Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(color)); Text(label, Modifier.padding(start = 6.dp), color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+            if (t.error.isNotEmpty()) Text(t.error, color = Pc.danger, fontSize = 12.sp)
+            if (p != null) {
+                LinearProgressIndicator(progress = { if (p.total > 0) p.done.toFloat() / p.total else 1f }, Modifier.fillMaxWidth().padding(top = 8.dp).height(4.dp).clip(RoundedCornerShape(2.dp)), color = Pc.accent, trackColor = Pc.raised)
+                Text("${size(p.done)} of ${size(p.total)} · ${size(p.bytesPerSecond)}/s", color = Pc.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            }
+            if (t.state == "CONFLICT") Text("The PC already has a file with this name.", color = Pc.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            FlowRow(Modifier.padding(top = 4.dp)) {
+                @Composable fun action(label: String, icon: Int, danger: Boolean = false, run: () -> Unit) =
+                    TextButton(run) { Ico(icon, if (danger) Pc.danger else Pc.accent, 16.dp); Spacer(Modifier.width(5.dp)); Text(label, color = if (danger) Pc.danger else Pc.accent, fontSize = 13.sp) }
+                if (t.state == "CONFLICT") {
+                    action("Keep both", Ic.copy) { transfers()?.keepBoth(t.id) }
+                    action("Replace on PC", Ic.refresh) { transfers()?.overwrite(t.id) }
+                }
+                if (t.out && !t.finished) action("Rename", Ic.pencil) { renaming = t.name }
+                if (t.out && (t.state == "SENDING" || t.state == "QUEUED")) action("Pause", Ic.pause) { transfers()?.pause(t.id) }
+                if (t.state == "PAUSED" && t.out) action("Resume", Ic.play) { transfers()?.resume(t.id) }
+                if (!t.finished) action("Cancel", Ic.x, true) { transfers()?.cancel(t.id) }
+                if (t.out && (t.state == "FAILED" || t.state == "CANCELLED")) action("Retry", Ic.refresh) { transfers()?.retry(t.id) }
+                if (t.finished) {
+                    if (t.out && t.kind == "FILE" && !t.chat.startsWith("g:")) action("Change file", Ic.file) { pickReplacement.launch(arrayOf("*/*")) }
+                    action("Remove", Ic.trash, true) { transfers()?.remove(t.id) }
+                }
+                if (t.state == "COMPLETED" && !t.out) action(if (t.kind == "FILE") "Open" else "Open Downloads", Ic.folder) {
+                    val intent = if (t.kind == "FILE") {
+                        val uri = Uri.parse(t.saved)
+                        Intent(Intent.ACTION_VIEW).setDataAndType(uri, context.contentResolver.getType(uri))
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } else Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+                    runCatching { context.startActivity(intent) }
+                }
+            }
+        }
+    }
+    renaming?.let { value ->
+        AlertDialog(
+            onDismissRequest = { renaming = null }, containerColor = Pc.panel,
+            title = { Text("Rename", color = Pc.text) },
+            text = { PcField(value, { renaming = it }, "File name") },
+            confirmButton = { PrimaryButton("Save") { transfers()?.rename(t.id, value); renaming = null } },
+            dismissButton = { TextButton({ renaming = null }) { Text("Cancel", color = Pc.muted) } },
+        )
+    }
+}
