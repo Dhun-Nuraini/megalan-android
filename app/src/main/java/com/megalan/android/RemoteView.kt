@@ -84,10 +84,11 @@ fun RemoteScreen() {
     val context = LocalContext.current
     val view = LocalView.current
     val active = state.control == Control.ACTIVE
-    var mode by rememberSaveable { mutableStateOf(Mode.PAD) }
+    var mode by rememberSaveable { mutableStateOf(Mode.SCREEN) }
     val close = { LanService.node?.remote?.close(); Unit }
 
     BackHandler(onBack = close)
+    ImmersiveMode()
     DisposableEffect(Unit) {
         val activity = context as? android.app.Activity
         activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -98,32 +99,27 @@ fun RemoteScreen() {
         }
     }
 
-    Row(Modifier.fillMaxSize().background(Pc.bg)) {
-        // Mode rail
-        Column(Modifier.width(84.dp).fillMaxHeight().background(Pc.panel).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxSize().background(Color.Black)) {
+        // Mode rail: icons only, so the picture gets the width
+        Column(Modifier.width(48.dp).fillMaxHeight().background(Pc.panel).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Mode.values().forEach { m ->
                 val on = m == mode
-                Column(Modifier.padding(horizontal = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (on) Pc.accentBg else Color.Transparent)
-                    .border(1.dp, if (on) Pc.accent else Color.Transparent, RoundedCornerShape(10.dp)).clickable { mode = m }.padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Ico(m.icon, if (on) Pc.accent else Pc.muted, 22.dp)
-                    Text(m.label, color = if (on) Pc.accent else Pc.muted, fontSize = 10.sp, maxLines = 1)
+                Box(Modifier.padding(horizontal = 4.dp).size(40.dp).clip(RoundedCornerShape(10.dp)).background(if (on) Pc.accentBg else Color.Transparent)
+                    .border(1.dp, if (on) Pc.accent else Color.Transparent, RoundedCornerShape(10.dp)).clickable { mode = m }, contentAlignment = Alignment.Center) {
+                    Ico(m.icon, if (on) Pc.accent else Pc.muted, 20.dp)
                 }
             }
         }
-        Column(Modifier.weight(1f).fillMaxHeight().padding(8.dp)) {
-            // Status bar
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(when { active -> Pc.ok; state.viewing -> Pc.warn; state.ended -> Pc.danger; else -> Pc.muted }))
-                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    OneLine(if (active) "Controlling the PC" else if (state.viewing) "Viewing only" else "Remote control", Pc.text, 14, FontWeight.SemiBold)
-                    OneLine(state.status, Pc.muted, 11)
-                }
-                if (state.viewing && state.control == Control.NONE) SoftButton("Ask for control", Ic.pointer) { LanService.node?.remote?.requestControl() }
-                Spacer(Modifier.width(6.dp))
-                SoftButton(if (state.ended) "Close" else "End", Ic.phoneOff, danger = true, onClick = close)
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            // Slim status strip: one line
+            Row(Modifier.fillMaxWidth().height(26.dp).background(Pc.panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(when { active -> Pc.ok; state.viewing -> Pc.warn; state.ended -> Pc.danger; else -> Pc.muted }))
+                Text((if (active) "Controlling the PC" else if (state.viewing) "Viewing only" else "Remote control") + if (state.status.isNotBlank()) " · ${state.status}" else "",
+                    Modifier.weight(1f).padding(horizontal = 8.dp), color = Pc.muted, fontSize = 11.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (state.viewing && state.control == Control.NONE) MiniAction("Ask for control", Pc.accent) { LanService.node?.remote?.requestControl() }
+                MiniAction(if (state.ended) "Close" else "End", Pc.danger, onClick = close)
             }
-            Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Pc.card).border(1.dp, Pc.border, RoundedCornerShape(12.dp))) {
+            Box(Modifier.weight(1f).fillMaxWidth().background(if (mode == Mode.SCREEN || mode == Mode.PAD) Color.Black else Pc.card)) {
                 when (mode) {
                     Mode.PAD -> TouchPad(active, frame)
                     Mode.SCREEN -> ScreenSurface(active, frame, state.ended)
@@ -384,5 +380,27 @@ private fun KeyChip(label: String, on: Boolean, icon: Int? = null, click: () -> 
         verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Ico(icon, if (on) Pc.accent else Pc.muted, 18.dp)
         if (label.isNotEmpty()) Text(label, Modifier.padding(start = if (icon != null) 6.dp else 0.dp), color = if (on) Pc.accent else Pc.text, fontSize = 13.sp)
+    }
+}
+
+
+/** A small text button for the slim strips above the shared screen. */
+@Composable
+internal fun MiniAction(text: String, color: Color, onClick: () -> Unit) {
+    Text(text, Modifier.padding(start = 4.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 3.dp),
+        color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+}
+
+/** Hides the status and navigation bars while a shared screen is shown, so the picture can use the whole display. A swipe from the edge brings them back for a moment. */
+@Composable
+internal fun ImmersiveMode() {
+    val view = LocalView.current
+    val context = LocalContext.current
+    DisposableEffect(Unit) {
+        val window = (context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        onDispose { controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
     }
 }

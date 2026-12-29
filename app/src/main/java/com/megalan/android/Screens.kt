@@ -260,11 +260,12 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
         if (known.isEmpty()) item { Note("No contacts yet", "Devices on your Wi-Fi appear under Nearby. Tap Add to send a request.", Ic.users) }
         items(known, key = { "p" + it.id }) { c ->
             val on = peers[c.id] != null
+            val kinds by Platforms.map.collectAsState()
             CardBox(onClick = { open(c.id) }) { Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(c.name, c.id, 44.dp, online = on)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     OneLine(c.name.ifBlank { c.id.take(8) }, Pc.text, 15, FontWeight.SemiBold)
-                    val line = listOf(c.status.lowercase().replace('_', ' '), c.statusMessage).filter { it.isNotBlank() }.joinToString(" · ")
+                    val line = listOf(if (kinds[c.id] != null) Platforms.label(c.id) else null, c.status.lowercase().replace('_', ' '), c.statusMessage).filter { !it.isNullOrBlank() }.joinToString(" · ")
                     OneLine(line.ifBlank { if (on) "Online" else "Offline" }, if (on) Pc.ok else Pc.muted, 13)
                 }
                 CallButtons(c.id)

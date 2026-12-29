@@ -60,6 +60,7 @@ object Ic {
     val send = R.drawable.ic_send
     val settings = R.drawable.ic_settings
     val shield = R.drawable.ic_shield
+    val smartphone = R.drawable.ic_smartphone
     val smile = R.drawable.ic_smile
     val stop = R.drawable.ic_stop
     val swap = R.drawable.ic_swap

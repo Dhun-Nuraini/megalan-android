@@ -24,7 +24,7 @@ import java.util.zip.ZipOutputStream
 object Backup {
     private const val PREFS = "backup"
     private const val FILE_NAME = "MegaLAN-backup.mlbk"
-    private val PREFS_FILES = listOf("settings", "folders")
+    private val PREFS_FILES = listOf("settings", "folders", "plat")
     private val lock = Any()
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

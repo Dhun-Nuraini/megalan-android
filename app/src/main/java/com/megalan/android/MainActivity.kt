@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         intent?.getStringExtra("chat")?.let { OpenChat.id.value = it }
         if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        Platforms.init(this)
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val savedName = prefs.getString("name", null) ?: Build.MODEL
         if (LanService.node == null) startLan(savedName)

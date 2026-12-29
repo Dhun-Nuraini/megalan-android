@@ -109,14 +109,16 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
             else Avatar(contact.name, contact.id, 40.dp, online = if (self) null else peers[contact.id] != null, self = self)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp).clickable(enabled = gid != null) { info = true }) {
                 OneLine(contact.name, Pc.text, 17, FontWeight.SemiBold)
+                val kinds by Platforms.map.collectAsState()
+                val kind = if (kinds[contact.id] != null) Platforms.label(contact.id) else null
                 val sub = when {
                     typing -> "typing…"
                     self -> "Only on this device"
                     gid != null -> "${group?.members?.size ?: 0} members"
-                    peers[contact.id] != null -> "Online"
-                    else -> "Offline · messages wait in the queue"
+                    peers[contact.id] != null -> "Online" + (kind?.let { " · $it" } ?: "")
+                    else -> "Offline · messages wait in the queue" + (kind?.let { " · $it" } ?: "")
                 }
-                OneLine(sub, if (typing || sub == "Online") Pc.accent else Pc.muted, 12)
+                OneLine(sub, if (typing || sub.startsWith("Online")) Pc.accent else Pc.muted, 12)
             }
             if (!self && gid == null) { ShareScreenButton(contact.id); CallButtons(contact.id) }
             if (gid != null) GroupCallButton(gid)

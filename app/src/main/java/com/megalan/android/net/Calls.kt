@@ -58,6 +58,8 @@ private const val DEAD_MS = 15_000L
 
 /** Reorders 20 ms frames, conceals gaps and counts loss. */
 internal class Jitter {
+    /** Frames collected before playing starts: 60 ms on UDP, 120 ms when the voice arrives in bursts on the open connection. */
+    @Volatile var prebuffer = 3
     private val frames = TreeMap<Long, ByteArray>()
     private var next = -1L
     private var last: ByteArray? = null
@@ -74,12 +76,12 @@ internal class Jitter {
     /** The next frame to play, or null when we should wait. */
     @Synchronized fun pop(): ByteArray? {
         if (next < 0) {
-            if (frames.size < 3) return null           // a little pre-buffer
+            if (frames.size < prebuffer) return null   // a little pre-buffer
             next = frames.firstKey()
         }
         val have = frames.remove(next)
         if (have != null) { next++; total++; last = have; return have }
-        if (frames.size >= 3) {                        // newer frames are waiting: this one is lost
+        if (frames.size >= prebuffer) {                // newer frames are waiting: this one is lost
             next++; total++; gaps++
             return ByteArray(Media.FRAME_BYTES)   // silence for a lost frame
         }
@@ -116,6 +118,10 @@ class CallManager internal constructor(
         @Volatile var muted = false
         @Volatile var hold = false
         @Volatile var peerLoss = 0
+        /** Voice travels as CALL_VOICE messages on the open connection (phone to phone) instead of UDP packets. */
+        @Volatile var viaTcp = false
+        @Volatile var voiceSeq = 0L
+        @Volatile var echo: AcousticEchoCanceler? = null
         val jitter = Jitter()
         var audioTs = 0L
         val jobs = ArrayList<Job>()
@@ -159,11 +165,16 @@ class CallManager internal constructor(
             LanState.status.value = "${nameOf(peer)} is offline. Nothing was sent."; return@act
         }
         val l = Live(Protocol.randomBytes(16).hex(), peer, ch, false, false)
+        l.viaTcp = com.megalan.android.Platforms.of(peer) == "android" && com.megalan.android.Platforms.tcpVoice(peer)
+        if (l.viaTcp) l.jitter.prebuffer = 6
         live = l
         CallBus.state.value = CallState(l.cid, peer, nameOf(peer), false, false, CallPhase.CALLING)
         store.addCall(l.cid, peer, nameOf(peer), false, false)
-        listen(l)
-        ch.post("CALL_INVITE", mapOf("cid" to l.cid, "video" to false, "port" to l.socket.localPort.toLong()))
+        if (l.viaTcp) ch.post("CALL_INVITE", mapOf("cid" to l.cid, "video" to false, "port" to 0L, "mode" to "VOICE"))   // phone to phone: the voice uses this same connection, so there is no media port to block
+        else {
+            listen(l)
+            ch.post("CALL_INVITE", mapOf("cid" to l.cid, "video" to false, "port" to l.socket.localPort.toLong()))
+        }
         l.jobs += scope.launch { delay(ringMs()); act { if (live === l && !l.established && CallBus.state.value.phase <= CallPhase.RINGING) {
             l.ch.post("CALL_END", mapOf("cid" to l.cid, "reason" to "no_answer")); end(l, "No answer", "NO_ANSWER") } } }
     }
@@ -203,7 +214,7 @@ class CallManager internal constructor(
         val l = live ?: return@act
         if (!l.incoming || CallBus.state.value.phase != CallPhase.RINGING) return@act
         hooks.stopRing()
-        if (l.screen) {                                          // connected the moment it is allowed: pictures arrive on the connection that is already open
+        if (l.screen || l.viaTcp) {                              // connected the moment it is allowed: pictures and voice arrive on the connection that is already open
             l.ch.post("CALL_ACCEPT", mapOf("cid" to l.cid, "port" to 0L))
             l.established = true; connected(l); return@act
         }
@@ -247,12 +258,15 @@ class CallManager internal constructor(
         sendState(l)
     }
 
-    fun setSpeaker(on: Boolean) { hooks.speaker(on); update { it.copy(speaker = on) } }
+    fun setSpeaker(on: Boolean) {
+        hooks.speaker(on); update { it.copy(speaker = on) }
+        runCatching { live?.echo?.enabled = on }   // phone-to-phone calls: echo cancelling only matters on the loudspeaker
+    }
 
     fun disconnected(peer: String) = act {
         val l = live?.takeIf { it.peer == peer } ?: return@act
-        if (!(l.screen && l.established)) { end(l, "The connection was lost", "FAILED"); return@act }
-        // A screen session waits a little for the connection to come back (MegaLAN reconnects by itself) before giving up.
+        if (!((l.screen || l.viaTcp) && l.established)) { end(l, "The connection was lost", "FAILED"); return@act }
+        // A screen session or a phone-to-phone call waits a little for the connection to come back (MegaLAN reconnects by itself) before giving up.
         update { it.copy(reconnecting = true) }
         scope.launch { repeat(25) { delay(1_000); if (channel(peer) != null) { act { if (live === l) update { s -> s.copy(reconnecting = false) } }; return@launch } }
             act { if (live === l && channel(peer) == null) end(l, "The connection was lost", "FAILED") } }
@@ -270,7 +284,7 @@ class CallManager internal constructor(
         when (env.type) {
             "CALL_RINGING" -> if (!l.incoming && CallBus.state.value.phase == CallPhase.CALLING)
                 update { it.copy(phase = CallPhase.RINGING) }
-            "CALL_ACCEPT" -> if (!l.incoming && l.screen && !l.established) {
+            "CALL_ACCEPT" -> if (!l.incoming && (l.screen || l.viaTcp) && !l.established) {
                 l.jobs.forEach { it.cancel() }; l.jobs.clear()
                 l.established = true; connected(l)
             } else if (!l.incoming && l.remote == null && CallBus.state.value.phase <= CallPhase.RINGING) {
@@ -289,6 +303,10 @@ class CallManager internal constructor(
                 if (l.established) "COMPLETED" else if (l.incoming) "MISSED" else "CANCELLED")
             "CALL_SCREEN" -> if (l.screen && !l.sharing && l.established)
                 (b["jpeg"] as? ByteArray)?.let { jpeg -> BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let { CallBus.remoteScreen.value = it } }
+            "CALL_VOICE" -> if (l.viaTcp && l.established) {
+                val pcm = b["pcm"] as? ByteArray
+                if (pcm != null && pcm.size == Media.FRAME_BYTES) { l.lastPacket = System.currentTimeMillis(); l.jitter.push((b["seq"] as Number).toLong(), pcm) }
+            }
             "CALL_STATE" -> update { it.copy(remoteMuted = b["muted"] == true, remoteHold = b["hold"] == true) }
         }
     }
@@ -299,7 +317,7 @@ class CallManager internal constructor(
         val port = b["port"] as Long
         val mode = b["mode"] as? String
         if (mode == "REMOTE") { ch.post("CALL_DECLINE", mapOf("cid" to cid, "reason" to "declined")); return }   // this phone cannot be viewed or controlled
-        if ((mode != "SCREEN" && port !in 1L..65535L) || !cid.matches(Regex("[0-9a-f]{32}"))) return
+        if ((mode != "SCREEN" && mode != "VOICE" && port !in 1L..65535L) || !cid.matches(Regex("[0-9a-f]{32}"))) return
         if (store.contact(peer)?.state != "ACCEPTED" || store.callKnown(cid)) return
         if (live != null || busyElsewhere()) { ch.post("CALL_BUSY", mapOf("cid" to cid)); return }
         val video = false   // video calls were removed: an invite that asks for video is answered as a voice call
@@ -310,6 +328,8 @@ class CallManager internal constructor(
         val screen = b["mode"] == "SCREEN"
         val l = Live(cid, peer, ch, true, video)
         l.screen = screen
+        l.viaTcp = mode == "VOICE"
+        if (l.viaTcp) l.jitter.prebuffer = 6
         if (port in 1L..65535L) l.remote = ch.socket.inetAddress to port.toInt()
         live = l
         CallBus.state.value = CallState(cid, peer, nameOf(peer), true, video, CallPhase.RINGING, screen = screen)
@@ -414,19 +434,33 @@ class CallManager internal constructor(
         sendState(l)
     }
 
+    /** One 20 ms frame as a message on the open connection. When the connection is behind, the frame is dropped rather than delaying the voice. */
+    private fun sendVoice(l: Live, frame: ByteArray) {
+        if (!l.established || l.closed) return
+        val ch = channel(l.peer) ?: return
+        if (ch.backlog > 6) return
+        ch.post("CALL_VOICE", mapOf("cid" to l.cid, "seq" to l.voiceSeq++, "pcm" to frame.copyOf()))
+    }
+
     @android.annotation.SuppressLint("MissingPermission")   // the screens ask for the microphone first
     private fun startAudio(l: Live) {
         l.workers += thread(isDaemon = true) {   // microphone
             val minimum = AudioRecord.getMinBufferSize(Voice.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val record = try {
-                AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, Voice.RATE, AudioFormat.CHANNEL_IN_MONO,
+                AudioRecord(if (l.viaTcp) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION, Voice.RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, 8000))
             } catch (e: Exception) { null }
             if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
                 LanState.status.value = "The microphone is not available: you can listen but not speak"; record?.release(); return@thread
             }
-            runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId)?.enabled = true }
-            runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId)?.enabled = true }
+            if (l.viaTcp) {
+                // Phone to phone: the plain microphone, like the Network app. Noise suppression stacked on the phone's own call processing makes
+                // speech thin, so it stays off, and echo cancelling is switched on only while the loudspeaker is in use.
+                runCatching { if (AcousticEchoCanceler.isAvailable()) l.echo = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = CallBus.state.value.speaker } }
+            } else {
+                runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId)?.enabled = true }
+                runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId)?.enabled = true }
+            }
             val frame = ByteArray(Media.FRAME_BYTES)
             try {
                 record.startRecording()
@@ -440,11 +474,11 @@ class CallManager internal constructor(
                     var peak = 0
                     for (i in 0 until frame.size step 2) peak = maxOf(peak, Math.abs(((frame[i].toInt() and 0xFF) or (frame[i + 1].toInt() shl 8)).toShort().toInt()))
                     CallBus.level.value = peak / 32768f
-                    if (!l.muted && !l.hold) l.udp(Media.AUDIO, Media.audio(l.audioTs, frame))
+                    if (!l.muted && !l.hold) { if (l.viaTcp) sendVoice(l, frame) else l.udp(Media.AUDIO, Media.audio(l.audioTs, frame)) }
                     l.audioTs += Media.FRAME_SAMPLES
                 }
             } catch (e: Exception) { LanState.status.value = "Microphone error: ${e.message}"
-            } finally { runCatching { record.stop() }; record.release() }
+            } finally { runCatching { record.stop() }; runCatching { l.echo?.release() }; l.echo = null; record.release() }
         }
         l.workers += thread(isDaemon = true) {   // speaker
             val size = maxOf(AudioTrack.getMinBufferSize(Voice.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), Media.FRAME_BYTES * 5)
