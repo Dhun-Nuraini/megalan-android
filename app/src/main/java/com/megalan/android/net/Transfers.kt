@@ -698,7 +698,11 @@ class Transfers internal constructor(
             source.copyTo(target, overwrite = true)
             return Uri.fromFile(target).toString()
         }
-        val who = Manifest.sanitize(store.contact(t.peer)?.name ?: t.peer.take(8))
+        // Every chat and every group has its own folder, like on the PC: Downloads/MegaLAN/<person or group name>.
+        val chatId = store.transfer(t.id)?.chat?.ifBlank { null } ?: t.chat
+        val who = Manifest.sanitize(
+            if (chatId.startsWith("g:")) store.groups.nameOf(chatId.drop(2), "").ifBlank { "Group ${chatId.drop(2).take(6)}" }
+            else store.contact(t.peer)?.name ?: t.peer.take(8))
         var base = "${Environment.DIRECTORY_DOWNLOADS}/MegaLAN/$who"
         val name = store.transfer(t.id)?.name ?: t.name
         if (t.kind == "FILE") {
