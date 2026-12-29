@@ -281,3 +281,8 @@ Open: build on GitHub and send the log if it fails; test calls between two phone
 - Crash resilience (the "clear data every time" problem): a damaged saved group entry can no longer crash the home screen; a database that cannot be opened is set aside (`megalan.db.broken`) and replaced instead of closing the app on every start; an unreadable identity is retried three times and then replaced (contacts must add the phone again); a main-thread crash is shown on the next start with a Copy button so the error text can be reported.
 - Group voice calls (`GroupCalls.kt`, `GroupCallViews.kt`): a phone button in group chats starts a call and invites the members; the phone is the host (signed meeting log, one media link per person, it relays each speaker to the others). A phone can also join calls hosted by a PC or another phone. Not built: taking over as host if the host leaves, muting others, group video or screen sharing in a group call.
 - Not compiled or run. Test on two phones and a PC before relying on it.
+
+## 20. v0.30 — chat list crash (the real "closes on its own" bug)
+
+- Cause (from the crash report): `stamp()` in `Screens.kt` called `DateUtils.formatDateTime(null, …)`. A null context throws a `NullPointerException`, so the home screen crashed as soon as any chat had a message. Opening a chat and pressing Back redrew the list and closed the app; clearing data "fixed" it only because it deleted the messages.
+- Fix: `stamp()` now takes the real `Context` (both callers, the chat rows and the search results) and returns an empty text instead of throwing.

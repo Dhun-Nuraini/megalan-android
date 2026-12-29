@@ -153,3 +153,9 @@ UI redesigned to match the Windows app (icons, bubbles, self chat, chess pieces)
 - [ ] Phone remote control of the PC: one Allow on the PC, control works at once, no firewall message.
 - [ ] Group call from a group chat; PC and phone join; mute/unmute; Leave / End for all.
 - [ ] App starts after being closed by Android; if it closes by itself, the next start shows an error report to copy.
+
+### v0.30 checklist (nothing compiled or run)
+
+- [ ] With at least one chat that has messages, open the chat and press Back: the app returns to the chat list and stays open.
+- [ ] The time (or date, for older chats) shows on the right of each chat row, and in search results.
+- [ ] Restart the app with existing chats: it opens normally without clearing data.

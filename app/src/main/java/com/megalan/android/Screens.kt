@@ -146,16 +146,17 @@ private fun ConvRow(c: Conv, online: Boolean, longClick: (() -> Unit)? = null, c
                 OneLine(c.preview.ifBlank { if (online) "Online" else "No messages yet" }, if (c.unread > 0) Pc.text else Pc.muted, 13)
             }
             Column(horizontalAlignment = Alignment.End) {
-                if (c.time > 0) Text(stamp(c.time), color = if (c.unread > 0) Pc.accent else Pc.muted, fontSize = 11.sp)
+                if (c.time > 0) Text(stamp(androidx.compose.ui.platform.LocalContext.current, c.time), color = if (c.unread > 0) Pc.accent else Pc.muted, fontSize = 11.sp)
                 if (c.unread > 0) { Spacer(Modifier.height(4.dp)); CountBadge(c.unread) }
             }
         }
     }
 }
 
-private fun stamp(t: Long): String =
-    if (DateUtils.isToday(t)) DateUtils.formatDateTime(null, t, DateUtils.FORMAT_SHOW_TIME)
-    else DateUtils.formatDateTime(null, t, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+private fun stamp(context: android.content.Context, t: Long): String = try {
+    if (DateUtils.isToday(t)) DateUtils.formatDateTime(context, t, DateUtils.FORMAT_SHOW_TIME)
+    else DateUtils.formatDateTime(context, t, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+} catch (e: Exception) { "" }
 
 @Composable
 private fun ChatsPage(store: Store, version: Int, contacts: List<Contact>, name: String, open: (String) -> Unit) {
@@ -193,7 +194,7 @@ private fun ChatsPage(store: Store, version: Int, contacts: List<Contact>, name:
                     val h = hits[i]
                     val title = convs.firstOrNull { it.id == h.chat }?.title ?: "Chat"
                     CardBox(onClick = { open(h.chat) }) { Column(Modifier.padding(12.dp)) {
-                        Row { Text(title, Modifier.weight(1f), color = Pc.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp); Text(stamp(h.time), color = Pc.muted, fontSize = 11.sp) }
+                        Row { Text(title, Modifier.weight(1f), color = Pc.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp); Text(stamp(context, h.time), color = Pc.muted, fontSize = 11.sp) }
                         Text(h.body, color = Pc.text, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     } }
                 }
