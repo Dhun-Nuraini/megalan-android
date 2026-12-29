@@ -281,3 +281,16 @@ Open: build on GitHub and send the log if it fails; test calls between two phone
 - Crash resilience (the "clear data every time" problem): a damaged saved group entry can no longer crash the home screen; a database that cannot be opened is set aside (`megalan.db.broken`) and replaced instead of closing the app on every start; an unreadable identity is retried three times and then replaced (contacts must add the phone again); a main-thread crash is shown on the next start with a Copy button so the error text can be reported.
 - Group voice calls (`GroupCalls.kt`, `GroupCallViews.kt`): a phone button in group chats starts a call and invites the members; the phone is the host (signed meeting log, one media link per person, it relays each speaker to the others). A phone can also join calls hosted by a PC or another phone. Not built: taking over as host if the host leaves, muting others, group video or screen sharing in a group call.
 - Not compiled or run. Test on two phones and a PC before relying on it.
+
+## 20. v0.30 — chat list crash (the real "closes on its own" bug)
+
+- Cause (from the crash report): `stamp()` in `Screens.kt` called `DateUtils.formatDateTime(null, …)`. A null context throws a `NullPointerException`, so the home screen crashed as soon as any chat had a message. Opening a chat and pressing Back redrew the list and closed the app; clearing data "fixed" it only because it deleted the messages.
+- Fix: `stamp()` now takes the real `Context` (both callers, the chat rows and the search results) and returns an empty text instead of throwing.
+
+## 21. v0.31 — crash reports page, address on Home, group invitations, no Transfers tab
+
+- Crash reports: `CrashReports.kt` reads `crash.log` into a list (newest first) shown on its own full-screen page, opened from a "Crash reports" row in Settings. Each report can be expanded, copied or deleted; "Copy all" and "Clear all" at the top. The log keeps the latest 60 entries. The old report text inside "Staying connected" is gone. The start-up "MegaLAN closed unexpectedly" box is unchanged.
+- Address: `LanState.address` holds this phone's Wi-Fi / hotspot / Ethernet IPv4 address (refreshed with every discovery beacon). The Home "Local network" card shows "Your address: 192.168.x.x"; tapping it copies the address. Another device types it under Connect by IP address.
+- Groups: adding a member to an existing group now reports what happened (a message for a missing key, an operation that is not allowed, or damaged group data), pushes the invitation for up to 30 seconds (reconnecting as needed) and says "Invitation sent to X" or that X is not reachable yet and will get it when online. A member who receives an operation that skips ahead asks the sender for the missing ones (`GROUP_HAVE`). The exact cause of the earlier silent failure was not confirmed without a device; before this the failure had no visible message at all.
+- Transfers tab removed from the bottom bar (files are still sent and listed inside each chat).
+- Settings shows the real app version instead of a fixed number.
