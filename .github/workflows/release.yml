@@ -1,0 +1,51 @@
+# Builds a release APK. Run it by hand: Actions > Release APK > Run workflow.
+# By default it is signed with the fixed key in the repository (app/megalan-sideload.jks), the same key as every other build,
+# so the APK installs over the app you already have and keeps its data.
+# To sign with a private key instead, add these repository secrets (Settings > Secrets and variables > Actions):
+#   KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+# (Changing the key later means uninstalling the app once, which erases its data unless you made a backup first.)
+name: Release APK
+on:
+  workflow_dispatch:
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Use the private signing key, if one was added
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/megalan.jks"
+            echo "MEGALAN_KEYSTORE=$RUNNER_TEMP/megalan.jks" >> "$GITHUB_ENV"
+            echo "MEGALAN_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "MEGALAN_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "MEGALAN_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "No private key added: signing with the fixed key in the repository."
+          fi
+      - name: Build release
+        run: |
+          cd "$(dirname "$(find . -name settings.gradle.kts | head -1)")"
+          gradle assembleRelease --stacktrace
+      - name: Collect
+        run: |
+          mkdir -p out
+          find . -path '*outputs/apk/release*' -name '*.apk' -exec cp {} out/MegaLAN-release.apk \;
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: megalan-release
+          path: out
