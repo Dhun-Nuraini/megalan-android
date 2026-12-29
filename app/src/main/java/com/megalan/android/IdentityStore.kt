@@ -47,11 +47,30 @@ object IdentityStore {
             runCatching { File(context.filesDir, "identity.bin.unreadable").delete(); file.renameTo(File(context.filesDir, "identity.bin.unreadable")) }
             runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
         }
-        val identity = Identity.create()
+        return Identity.create().also { save(context, it) }
+    }
+
+    /** Writes the identity encrypted with this phone's keystore key (used for a new identity and when restoring a backup). */
+    @Synchronized fun save(context: Context, identity: Identity) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val temp = File(context.filesDir, "identity.tmp")
         temp.writeBytes(MAGIC + cipher.iv + cipher.doFinal(identity.secret))
+        val file = File(context.filesDir, "identity.bin")
+        file.delete()
         check(temp.renameTo(file)) { "Could not save identity" }
-        return identity
+    }
+
+    /** Encrypts a small secret (the backup password) with the keystore key: iv(12) + ciphertext. Unreadable after an uninstall. */
+    fun seal(data: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        return cipher.iv + cipher.doFinal(data)
+    }
+
+    fun unseal(blob: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, blob, 0, 12))
+        return cipher.doFinal(blob, 12, blob.size - 12)
     }
 }

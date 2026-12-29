@@ -117,6 +117,7 @@ class Node(private val identity: Identity, private val name: String, private val
         scope.launch { announceLoop() }
         scope.launch { keepaliveLoop() }
         scope.launch { deliveryLoop() }
+        scope.launch { backupLoop() }
         LanState.status.value = "Listening"
         LanState.address.value = lanAddresses()
         transfers.start()
@@ -350,6 +351,21 @@ class Node(private val identity: Identity, private val name: String, private val
         val saved = store.contact(id)   // group members need not be contacts
         val host = live?.host ?: saved?.host ?: return
         connect(host, live?.port ?: saved?.port ?: DEFAULT_TCP_PORT, id)
+    }
+
+    /** Writes the backup folder again shortly after something changed (at most every two minutes), and once at start-up. */
+    private suspend fun backupLoop() {
+        var saved = -1
+        var lastTry = 0L
+        while (scope.isActive) {
+            delay(30_000)
+            val seen = store.changes.value
+            val now = System.currentTimeMillis()
+            if (seen != saved && now - lastTry > 120_000 && com.megalan.android.Backup.enabled(appContext)) {
+                lastTry = now
+                if (com.megalan.android.Backup.run(appContext, store) == null) saved = seen
+            }
+        }
     }
 
     private suspend fun deliveryLoop() {

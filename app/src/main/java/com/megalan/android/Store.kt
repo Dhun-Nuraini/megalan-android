@@ -38,7 +38,7 @@ private const val COOLDOWN_MS = 10 * 60 * 1000L
 private const val MAX_PENDING_IN = 100
 
 /** Contacts, messages and the offline queue. Contact rules follow messaging/contact_service.py. */
-class Store private constructor(context: Context) : SQLiteOpenHelper(context, "megalan.db", null, 9) {
+class Store private constructor(context: Context) : SQLiteOpenHelper(context, "megalan.db", null, DB_VERSION) {
     /** Bumped on every change so the screen re-reads. */
     val changes = MutableStateFlow(0)
     internal fun changed() = changes.update { it + 1 }
@@ -622,6 +622,7 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
         query("SELECT $column FROM transfers WHERE id=?", id) { it.getBlob(0) }.firstOrNull()
 
     companion object {
+        const val DB_VERSION = 9
         @Volatile private var instance: Store? = null
         fun get(context: Context): Store = instance ?: synchronized(this) {
             instance ?: open(context.applicationContext).also { instance = it }
