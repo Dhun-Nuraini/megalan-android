@@ -35,6 +35,8 @@ object Typing {
 object LanState {
     val peers = MutableStateFlow<Map<String, Peer>>(emptyMap())
     val status = MutableStateFlow("Stopped")
+    /** This phone's address on the local network (what another device types to add it), empty when not on a network. */
+    val address = MutableStateFlow("")
 }
 
 internal class Channel(val socket: Socket, val input: DataInputStream, val output: DataOutputStream, val auth: AuthResult) {
@@ -76,6 +78,7 @@ class Node(private val identity: Identity, private val name: String, private val
            private val notify: (title: String, text: String, chat: String?) -> Unit,
            context: Context, busy: (Boolean) -> Unit, callHooks: CallHooks) {
     private val prefs = { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    private val appContext: Context = context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> android.util.Log.e("MegaLAN", "background task failed", e) })
     private val channels = ConcurrentHashMap<String, Channel>()
     private val handshakes = Semaphore(8)
@@ -115,6 +118,7 @@ class Node(private val identity: Identity, private val name: String, private val
         scope.launch { keepaliveLoop() }
         scope.launch { deliveryLoop() }
         LanState.status.value = "Listening"
+        LanState.address.value = lanAddresses()
         transfers.start()
     }
 
@@ -131,7 +135,15 @@ class Node(private val identity: Identity, private val name: String, private val
         channels.clear()
         LanState.peers.value = emptyMap()
         LanState.status.value = "Stopped"
+        LanState.address.value = ""
     }
+
+    /** Wi-Fi, hotspot or Ethernet addresses (never the mobile-data ones), at most two, joined with a dot. */
+    private fun lanAddresses(): String = runCatching {
+        adapters().filter { n -> listOf("rmnet", "ccmni", "tun", "ppp", "dummy").none { n.name.startsWith(it) } }
+            .flatMap { n -> n.inetAddresses.toList().filter { it is Inet4Address && it.isSiteLocalAddress }.mapNotNull { it.hostAddress } }
+            .distinct().take(2).joinToString(" · ")
+    }.getOrDefault("")
 
     private fun adapters(): List<NetworkInterface> = runCatching {
         NetworkInterface.getNetworkInterfaces().toList().filter { nic ->
@@ -150,6 +162,7 @@ class Node(private val identity: Identity, private val name: String, private val
         var round = 0
         while (scope.isActive) {
             // Includes each adapter's own broadcast address, which also covers the phone's hotspot.
+            LanState.address.value = lanAddresses()
             val broadcasts = adapters().flatMap { n -> n.interfaceAddresses.mapNotNull { it.broadcast } }
             announce(broadcasts + InetAddress.getByName(MCAST) + InetAddress.getByName("255.255.255.255"))
             val cutoff = System.currentTimeMillis() - PEER_TTL_MS
@@ -227,11 +240,32 @@ class Node(private val identity: Identity, private val name: String, private val
         scope.launch { store.groups.respond(identity, gid, accept).forEach { flush(it) } }
     }
 
+    private fun toast(text: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { android.widget.Toast.makeText(appContext, text, android.widget.Toast.LENGTH_LONG).show() } }
+    }
+
+    /** Adds a contact to a group, tells the person what happened, and keeps trying to deliver the invitation. */
     fun addMember(gid: String, contactId: String) {
         scope.launch {
-            val key = store.publicKey(contactId) ?: return@launch
-            val name = store.contact(contactId)?.name.orEmpty()
-            changeGroup(gid, "ADD", mapOf("member" to contactId, "pub" to key, "name" to name))
+            val contact = store.contact(contactId)
+            val who = contact?.name?.ifBlank { null } ?: contactId.take(8)
+            val key = store.publicKey(contactId)
+            if (key == null) { toast("Could not add $who: their key is missing. Remove and add the contact again."); return@launch }
+            try {
+                val targets = store.groups.change(identity, gid, "ADD", mapOf("member" to contactId, "pub" to key, "name" to contact?.name.orEmpty()))
+                if (targets.isEmpty()) { toast("Could not add $who: this group's data could not be read."); return@launch }
+                targets.forEach { flush(it) }
+            } catch (e: GroupError) {
+                toast("Could not add $who: ${e.message}"); return@launch
+            } catch (e: Exception) {
+                toast("Could not add $who"); return@launch
+            }
+            // The invitation is queued; push it until it has been sent (they may still be connecting).
+            repeat(30) {
+                if (store.ops(contactId).none { it.kind == "GROUP_OP" }) { toast("Invitation sent to $who"); return@launch }
+                reconnect(contactId); flush(contactId); delay(1_000)
+            }
+            toast("$who is not reachable right now. The invitation will be sent as soon as they are online.")
         }
     }
 
@@ -498,7 +532,12 @@ class Node(private val identity: Identity, private val name: String, private val
         val known = store.groups.state(op.gid)
         // Only contacts may introduce a new group, or speak for one they are not in.
         if ((known == null || from !in known.members) && store.contact(from)?.state != "ACCEPTED") return
-        val change = store.groups.applyRemote(raw) ?: return
+        val change = store.groups.applyRemote(raw)
+        if (change == null) {
+            // We missed earlier operations of a group we know: ask the sender for the ones in between.
+            if (known != null && from in known.members && op.seq > known.seq + 1) ch.post("GROUP_HAVE", mapOf("gid" to op.gid, "seq" to known.seq))
+            return
+        }
         if (change.isMember && !change.wasMember)
             notify(change.name, if (change.invited) "You are invited to this group" else "You were added to this group", "g:${change.gid}")
         else if (change.wasMember && !change.isMember) notify(change.name, "You are no longer in this group", null)

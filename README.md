@@ -159,3 +159,10 @@ UI redesigned to match the Windows app (icons, bubbles, self chat, chess pieces)
 - [ ] With at least one chat that has messages, open the chat and press Back: the app returns to the chat list and stays open.
 - [ ] The time (or date, for older chats) shows on the right of each chat row, and in search results.
 - [ ] Restart the app with existing chats: it opens normally without clearing data.
+
+### v0.31 checklist (nothing compiled or run)
+
+- [ ] Settings has a "Crash reports" row; it opens a page listing reports, each with Copy and Delete; Copy all and Clear all work.
+- [ ] Home shows "Your address: ..." under the connection status; tapping it copies the address; a PC can add the phone using that address.
+- [ ] In a group that already has members (and one made on the PC), add a contact: a message appears saying the invitation was sent (or why it was not), and the contact sees the invitation.
+- [ ] The bottom bar has four tabs (Home, Chats, Contacts, Settings); sending a file from a chat still works.

@@ -25,9 +25,9 @@ import androidx.compose.ui.unit.sp
 import com.megalan.android.net.GameBus
 import com.megalan.android.net.LanState
 
-/** The five pages of the Windows app, in the same order. */
+/** The pages of the app, in the same order as the Windows app (file transfers live inside each chat). */
 private enum class Page(val label: String, val icon: Int) {
-    HOME("Home", Ic.home), CHATS("Chats", Ic.chat), CONTACTS("Contacts", Ic.users), TRANSFERS("Transfers", Ic.cloudUp), SETTINGS("Settings", Ic.settings)
+    HOME("Home", Ic.home), CHATS("Chats", Ic.chat), CONTACTS("Contacts", Ic.users), SETTINGS("Settings", Ic.settings)
 }
 
 @Composable
@@ -40,7 +40,6 @@ fun HomeScreen(store: Store, version: Int, contacts: List<Contact>, savedName: S
                 Page.HOME -> HomePage(store, version, contacts, savedName, open, { page = it })
                 Page.CHATS -> ChatsPage(store, version, contacts, savedName, open)
                 Page.CONTACTS -> ContactsPage(contacts, open)
-                Page.TRANSFERS -> TransfersPage(store, version)
                 Page.SETTINGS -> SettingsPage(savedName, rename)
             }
         }
@@ -74,6 +73,8 @@ private fun NavBar(page: Page, unread: Int, select: (Page) -> Unit) {
 private fun HomePage(store: Store, version: Int, contacts: List<Contact>, name: String, open: (String) -> Unit, go: (Page) -> Unit) {
     val peers by LanState.peers.collectAsState()
     val status by LanState.status.collectAsState()
+    val address by LanState.address.collectAsState()
+    val context = LocalContext.current
     val online = contacts.count { it.state == "ACCEPTED" && peers[it.id] != null }
     val recent = remember(version) { conversations(store, contacts, name).filter { it.time > 0 }.take(4) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -92,6 +93,11 @@ private fun HomePage(store: Store, version: Int, contacts: List<Contact>, name: 
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("Local network", color = Pc.text, fontWeight = FontWeight.SemiBold)
                     OneLine(status, Pc.muted, 13)
+                    if (address.isNotBlank()) Text("Your address: $address", color = Pc.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                        modifier = Modifier.clickable { runCatching {
+                            context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("MegaLAN address", address.substringBefore(" ")))
+                            android.widget.Toast.makeText(context, "Address copied", android.widget.Toast.LENGTH_SHORT).show()
+                        } })
                 }
                 Pill("$online online")
             } }
@@ -299,18 +305,6 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
     }
 }
 
-// ---- Transfers ----
-
-@Composable
-private fun TransfersPage(store: Store, version: Int) {
-    val list = remember(version) { store.allTransfers(100).filter { !it.voice } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { PageTitle("Transfers", "Files and folders sent and received") }
-        if (list.isEmpty()) item { Note("No transfers yet", "Open a chat and tap the paperclip to send a file or folder.", Ic.cloudUp) }
-        items(list, key = { it.id }) { TransferCard(it) }
-    }
-}
-
 // ---- Settings ----
 
 @Composable
@@ -341,6 +335,7 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
         } }
         item { ShareCard() }
         item { ReliabilityCard() }
+        item { CrashReportsCard() }
         item { SettingsCard("Remote access", Ic.monitor) {
             Text("This phone can view and control a Windows PC. Every request is approved on the PC, and viewing and control are separate approvals.", color = Pc.muted, fontSize = 13.sp)
             Text("Android phones are never viewed or controlled by another Android device.", color = Pc.muted, fontSize = 13.sp)
@@ -348,7 +343,11 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
         item { SettingsCard("Privacy", Ic.shield) {
             Text("Messages and files travel directly between devices on your network, encrypted end to end. Nothing is sent to a server.", color = Pc.muted, fontSize = 13.sp)
         } }
-        item { Text("MegaLAN for Android · 0.28", color = Pc.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+        item {
+            val context = LocalContext.current
+            val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
+            Text("MegaLAN for Android · $version", color = Pc.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
     }
 }
 
@@ -519,12 +518,10 @@ fun RemoveContactDialog(name: String, dismiss: () -> Unit, confirm: () -> Unit) 
 }
 
 
-/** Keeps the connection alive in the background and shows the last crash report, so a closing app can be diagnosed. */
+/** Keeps the connection alive in the background. Crash reports have their own page (CrashReports.kt). */
 @Composable
 private fun ReliabilityCard() {
     val context = LocalContext.current
-    val file = remember { java.io.File(context.filesDir, "crash.log") }
-    var report by remember { mutableStateOf(runCatching { if (file.exists()) file.readText().takeLast(2500) else "" }.getOrDefault("")) }
     val power = remember { context.getSystemService(android.os.PowerManager::class.java) }
     var exempt by remember { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
     SettingsCard("Staying connected", Ic.wifi) {
@@ -535,11 +532,6 @@ private fun ReliabilityCard() {
                 context.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + context.packageName)))
             }.onFailure { runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
             exempt = power.isIgnoringBatteryOptimizations(context.packageName)
-        }
-        if (report.isNotBlank()) {
-            Text("Last problem report", color = Pc.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
-            Text(report, color = Pc.muted, fontSize = 10.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-            SoftButton("Clear report", Ic.trash, Modifier.fillMaxWidth()) { runCatching { file.delete() }; report = "" }
         }
     }
 }
