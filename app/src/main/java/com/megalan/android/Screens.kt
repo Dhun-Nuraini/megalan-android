@@ -335,6 +335,7 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
         } }
         item { ShareCard() }
         item { ReliabilityCard() }
+        item { BackupCard() }
         item { CrashReportsCard() }
         item { SettingsCard("Remote access", Ic.monitor) {
             Text("This phone can view and control a Windows PC. Every request is approved on the PC, and viewing and control are separate approvals.", color = Pc.muted, fontSize = 13.sp)
@@ -352,7 +353,7 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
 }
 
 @Composable
-private fun SettingsCard(title: String, icon: Int, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsCard(title: String, icon: Int, content: @Composable ColumnScope.() -> Unit) {
     CardBox { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) { Ico(icon, Pc.accent, 20.dp); Text(title, Modifier.padding(start = 10.dp), color = Pc.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
         content()

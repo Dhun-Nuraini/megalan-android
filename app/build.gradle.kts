@@ -10,27 +10,38 @@ android {
         applicationId = "com.megalan.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.31"
+        versionCode = 32
+        versionName = "0.32"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-    // A release build is signed with the key given in these environment variables (see .github/workflows/release.yml);
-    // without them it falls back to the debug key so the build still works on a laptop.
+    // Every build (debug and release) is signed with the same key, so a new version installs over the old one and keeps its
+    // data. Without this, each GitHub build got a fresh random debug key and Android only accepted it after uninstalling.
+    // The key is in the repository on purpose (this is a private-network app installed by hand); a release build can still
+    // use its own key through the MEGALAN_* environment variables (see .github/workflows/release.yml).
     signingConfigs {
-        val file = System.getenv("MEGALAN_KEYSTORE")
-        if (file != null) create("release") {
-            storeFile = File(file)
+        create("stable") {
+            storeFile = file("megalan-sideload.jks")
+            storePassword = "megalan-sideload"
+            keyAlias = "megalan"
+            keyPassword = "megalan-sideload"
+        }
+        val external = System.getenv("MEGALAN_KEYSTORE")
+        if (external != null) create("release") {
+            storeFile = File(external)
             storePassword = System.getenv("MEGALAN_STORE_PASSWORD")
             keyAlias = System.getenv("MEGALAN_KEY_ALIAS")
             keyPassword = System.getenv("MEGALAN_KEY_PASSWORD")
         }
     }
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("stable")
+        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("stable")
         }
     }
     packaging { resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF" }

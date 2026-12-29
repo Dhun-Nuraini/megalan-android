@@ -166,3 +166,10 @@ UI redesigned to match the Windows app (icons, bubbles, self chat, chess pieces)
 - [ ] Home shows "Your address: ..." under the connection status; tapping it copies the address; a PC can add the phone using that address.
 - [ ] In a group that already has members (and one made on the PC), add a contact: a message appears saying the invitation was sent (or why it was not), and the contact sees the invitation.
 - [ ] The bottom bar has four tabs (Home, Chats, Contacts, Settings); sending a file from a chat still works.
+
+### v0.32 checklist (nothing compiled or run)
+
+- [ ] Uninstall the old build once, install v0.32, then install a later build over it: it updates and keeps the contacts.
+- [ ] Settings → Backup → Set up backup: choose Documents (or any folder outside the app) and a password; the card says "Saved ...".
+- [ ] Add a contact, wait two minutes, tap Back up now; the file MegaLAN-backup.mlbk appears in the folder.
+- [ ] Uninstall, install again, Settings → Backup → Restore from a backup file, pick the file, enter the password: the contacts, chats and groups return and the PC still recognises the phone.
