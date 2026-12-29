@@ -12,6 +12,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,10 +85,16 @@ fun IconAction(res: Int, label: String, tint: Color = Pc.muted, enabled: Boolean
 /** Round avatar with the person's initial, tinted by id like the group sender names. */
 @Composable
 fun Avatar(name: String, id: String = name, size: Dp = 44.dp, online: Boolean? = null, self: Boolean = false) {
+    val kinds by Platforms.map.collectAsState()
+    val kind = if (!self && size >= 32.dp) kinds[id]?.takeIf { it == "android" || it == "pc" } else null
     Box(Modifier.size(size)) {
         Box(Modifier.fillMaxSize().clip(CircleShape).background(if (self) Pc.accentSolid else Pc.accentBg).border(1.dp, if (self) Pc.accentSolid else Pc.border, CircleShape), contentAlignment = Alignment.Center) {
             if (self) Ico(Ic.bookmark, Color.White, size * 0.5f)
             else Text(name.trim().take(1).uppercase().ifBlank { "?" }, color = Pc.accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.4f).sp)
+        }
+        // A small badge tells a phone from a PC at a glance.
+        if (kind != null) Box(Modifier.align(Alignment.TopEnd).size(size * 0.38f).clip(CircleShape).background(Pc.raised).border(1.dp, Pc.border, CircleShape), contentAlignment = Alignment.Center) {
+            Ico(if (kind == "pc") Ic.monitor else Ic.smartphone, Pc.accent, size * 0.22f)
         }
         if (online != null) Box(Modifier.align(Alignment.BottomEnd).size(size * 0.3f).clip(CircleShape).background(Pc.bg).padding(2.dp).clip(CircleShape).background(if (online) Pc.ok else Pc.border))
     }

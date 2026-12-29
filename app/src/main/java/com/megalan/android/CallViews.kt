@@ -141,16 +141,17 @@ private fun ScreenViewer(s: CallState) {
         activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose { activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
+    ImmersiveMode()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         val f = frame
         if (f != null) Image(f.asImageBitmap(), "${s.name}'s screen", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         else Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Waiting for the first picture…", color = Pc.muted)
         }
-        Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0xCC0F1318)).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Ico(Ic.eye, Pc.accent, 18.dp)
-            Text("${s.name}'s screen", Modifier.weight(1f).padding(start = 8.dp), color = Pc.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            SoftButton("Close", Ic.x, danger = true) { calls()?.hangup() }
+        // A small pill in the corner instead of a full-width banner: the picture keeps the whole display.
+        Row(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xB30F1318)).padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${s.name}'s screen", color = Pc.text, fontSize = 11.sp, maxLines = 1)
+            MiniAction("Close", Pc.danger) { calls()?.hangup() }
         }
     }
 }

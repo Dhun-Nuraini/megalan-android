@@ -1,6 +1,7 @@
 package com.megalan.android.net
 
 import android.content.Context
+import com.megalan.android.Platforms
 import com.megalan.android.Message
 import com.megalan.android.Store
 import com.megalan.android.core.*
@@ -118,6 +119,7 @@ class Node(private val identity: Identity, private val name: String, private val
         scope.launch { keepaliveLoop() }
         scope.launch { deliveryLoop() }
         scope.launch { backupLoop() }
+        Platforms.init(appContext)
         LanState.status.value = "Listening"
         LanState.address.value = lanAddresses()
         transfers.start()
@@ -465,7 +467,8 @@ class Node(private val identity: Identity, private val name: String, private val
     private fun sendProfile(ch: Channel) {
         val p = prefs()
         ch.post("PROFILE", mapOf("name" to name, "status" to (p.getString("status", null) ?: "AVAILABLE"),
-            "status_message" to p.getString("status_message", "").orEmpty(), "about" to p.getString("about", "").orEmpty()))
+            "status_message" to p.getString("status_message", "").orEmpty(), "about" to p.getString("about", "").orEmpty(),
+            "plat" to "android", "vtcp" to true))
     }
 
     fun publishProfile() {
@@ -500,6 +503,7 @@ class Node(private val identity: Identity, private val name: String, private val
             "MSG_ACK" -> store.markDelivered(id, body["mid"] as String)
             "PROFILE" -> if (store.contact(id)?.state == "ACCEPTED") {
                 store.rename(id, body["name"] as String)
+                Platforms.set(id, body["plat"] as? String, body["vtcp"] == true)
                 store.profile(id, body["status"] as? String ?: "AVAILABLE", body["status_message"] as? String ?: "",
                     body["about"] as? String ?: "")
             }
