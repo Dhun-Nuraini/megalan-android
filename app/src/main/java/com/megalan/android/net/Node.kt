@@ -2,6 +2,7 @@ package com.megalan.android.net
 
 import android.content.Context
 import com.megalan.android.Platforms
+import com.megalan.android.Updates
 import com.megalan.android.Message
 import com.megalan.android.Store
 import com.megalan.android.core.*
