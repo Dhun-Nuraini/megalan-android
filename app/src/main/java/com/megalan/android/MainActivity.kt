@@ -1,5 +1,7 @@
 package com.megalan.android
 
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -27,6 +29,9 @@ object OpenChat { val id = kotlinx.coroutines.flow.MutableStateFlow<String?>(nul
 class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); intent.getStringExtra("chat")?.let { OpenChat.id.value = it } }
 
+    private val lockScope = kotlinx.coroutines.MainScope()
+    override fun onDestroy() { lockScope.cancel(); super.onDestroy() }
+
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,6 +40,16 @@ class MainActivity : ComponentActivity() {
         intent?.getStringExtra("chat")?.let { OpenChat.id.value = it }
         if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         Platforms.init(this); ShareQuality.init(this)
+        // The app may appear over the lock screen and wake the display only for a call: an incoming call that is ringing, or a call in progress.
+        // Before, this was always on, so any launch while the phone was locked lit the screen and opened MegaLAN on the lock screen.
+        lockScope.launch {
+            CallBus.state.collect { c ->
+                val ringing = c.phase == CallPhase.RINGING && c.incoming
+                val active = c.phase != CallPhase.IDLE && c.phase != CallPhase.ENDED
+                setShowWhenLocked(ringing || active)
+                setTurnScreenOn(ringing)
+            }
+        }
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val savedName = prefs.getString("name", null) ?: Build.MODEL
         if (LanService.node == null) startLan(savedName)
