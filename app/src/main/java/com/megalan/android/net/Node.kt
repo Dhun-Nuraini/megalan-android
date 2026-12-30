@@ -90,7 +90,7 @@ class Node(private val identity: Identity, private val name: String, private val
     private var tcpPort = 0
     val games = GameManager(scope, store, { channels[it] }, notify, { liveChannel(it) })
 
-    init { store.myId = identity.peerId; store.changed() }   // screens re-read once the id is known
+    init { store.myId = identity.peerId; store.changed(); Updates.init(context); Updates.send = { to, t, m -> channels[to]?.let { it.post(t, m); true } ?: false } }   // screens re-read once the id is known
     val remote: RemoteControl = RemoteControl(scope, { channels[it] }, { calls.active || groupCalls.active }, { liveChannel(it) })
     val calls: CallManager = CallManager(context, store, scope, { channels[it] }, callHooks, { Remote.state.value.peer != null || groupCalls.active },
         { prefs().getString("status", null) == "DO_NOT_DISTURB" }, { liveChannel(it) },
@@ -101,7 +101,8 @@ class Node(private val identity: Identity, private val name: String, private val
         { prefs().getString("status", null) == "DO_NOT_DISTURB" }, { name })
 
     internal val relay = Relay(identity, { name }, store, { channels }, { prefs().getBoolean("network_relay", false) },
-        { src, mid, text -> if (store.receive(src, mid, text, null, false)) notify(store.contact(src)?.name ?: src.take(8), text.take(200), src) })
+        { src, mid, text -> if (store.receive(src, mid, text, null, false)) notify(store.contact(src)?.name ?: src.take(8), text.take(200), src) },
+        { src, gid, mid, text -> receiveGroupText(src, gid, mid, text, null, false) })
 
     fun start() {
         val tcp = runCatching { ServerSocket(DEFAULT_TCP_PORT) }.getOrElse { ServerSocket(0) }
@@ -328,7 +329,12 @@ class Node(private val identity: Identity, private val name: String, private val
             if (store.contact(id)?.state == "BLOCKED" || !store.hasWork(id)) return
             val ch = channels[id] ?: run {
                 reconnect(id)
-                if (store.contact(id)?.state == "ACCEPTED") for (m in store.pending(id)) {      // no direct link: try through other people's devices (Network mode)
+                for (op in store.ops(id)) {      // group messages: also through other devices
+                    if (op.kind != "GROUP_MSG" || op.body["reply_to"] != null || op.body["fwd"] == true) break
+                    if (!relay.sendGroup(id, op.body["mid"] as String, op.body["gid"] as String, op.body["text"] as String)) break
+                    store.removeOp(op.rowId); store.groupDelivered(op.body["mid"] as String)
+                }
+                if (store.contact(id)?.state == "ACCEPTED") for (m in store.pending(id)) {      // no direct link: try through other people's devices (Extended reach)
                     if (m.replyTo != null || m.forwarded || !relay.sendText(id, m.id, m.body)) break
                     store.markSent(m.id)
                 }
@@ -492,7 +498,7 @@ class Node(private val identity: Identity, private val name: String, private val
         val p = prefs()
         ch.post("PROFILE", mapOf("name" to name, "status" to (p.getString("status", null) ?: "AVAILABLE"),
             "status_message" to p.getString("status_message", "").orEmpty(), "about" to p.getString("about", "").orEmpty(),
-            "plat" to "android", "vtcp" to true))
+            "plat" to "android", "vtcp" to true, "ver" to Updates.version().toLong()))
     }
 
     fun publishProfile() {
@@ -528,6 +534,7 @@ class Node(private val identity: Identity, private val name: String, private val
             "PROFILE" -> if (store.contact(id)?.state == "ACCEPTED") {
                 store.rename(id, body["name"] as String)
                 Platforms.set(id, body["plat"] as? String, body["vtcp"] == true)
+                (body["ver"] as? Long)?.let { if (Updates.seen(id, store.contact(id)?.name ?: id.take(8), it.toInt())) notify("Update available", "${store.contact(id)?.name ?: "A contact"} has a newer MegaLAN. Open Settings to get it", null) }
                 store.profile(id, body["status"] as? String ?: "AVAILABLE", body["status_message"] as? String ?: "",
                     body["about"] as? String ?: "")
             }
@@ -540,6 +547,12 @@ class Node(private val identity: Identity, private val name: String, private val
                     store.groups.history(gid, have).forEach { ch.post("GROUP_OP", mapOf("op" to it)) }
             }
             "RELAY_PRESENCE" -> relay.onPresence(id, body)
+            "UPDATE_REQ" -> scope.launch {
+                val ok = runCatching { Updates.serve({ t, m -> ch.send(t, m) }, body["v"] as Long) }.getOrDefault(false)
+                if (!ok) ch.post("UPDATE_NO", mapOf("v" to body["v"]))
+            }
+            "UPDATE_NO" -> Updates.refused(id)
+            "UPDATE_CHUNK" -> Updates.onChunk(id, (body["v"] as Long).toInt(), body["off"] as Long, body["total"] as Long, body["data"] as ByteArray)
             "RELAY_MSG" -> relay.onMessage(id, body)
             "RELAY_ACK" -> relay.onAck(id, body)
             "GROUP_MSG" -> onGroupMessage(ch, body)
@@ -595,15 +608,14 @@ class Node(private val identity: Identity, private val name: String, private val
         else if (change.wasMember && !change.isMember) notify(change.name, "You are no longer in this group", null)
     }
 
-    private fun onGroupMessage(ch: Channel, body: Map<String, Any?>) {
-        val from = ch.auth.peerId
-        val gid = body["gid"] as String
+    private fun onGroupMessage(ch: Channel, body: Map<String, Any?>) =
+        receiveGroupText(ch.auth.peerId, body["gid"] as String, body["mid"] as String, body["text"] as String, body["reply_to"] as? String, body["fwd"] == true)
+
+    private fun receiveGroupText(from: String, gid: String, mid: String, text: String, replyRef: String?, fwd: Boolean) {
         val group = store.groups.state(gid) ?: return
         if (!store.groups.joined(gid) || !group.can(from, "SEND_MESSAGES")) return
-        val mid = body["mid"] as String
-        val text = body["text"] as String
-        val replyTo = store.localId(myId, "g:$gid", body["reply_to"] as? String)?.let { body["reply_to"] as String }
-        if (store.receiveGroup(gid, from, mid, text, replyTo, body["fwd"] == true))
+        val replyTo = store.localId(myId, "g:$gid", replyRef)?.let { replyRef }
+        if (store.receiveGroup(gid, from, mid, text, replyTo, fwd))
             notify(group.name, "${store.groups.nameOf(gid, from)}: ${text.take(200)}", "g:$gid")
     }
 

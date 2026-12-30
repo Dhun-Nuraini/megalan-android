@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
             MegaLANTheme {
                 Surface(Modifier.fillMaxSize(), color = Pc.bg) {
                     CrashReportDialog()
+                    UpdatePrompt()
                     var openId by rememberSaveable { mutableStateOf<String?>(null) }
                     val requested by OpenChat.id.collectAsState()
                     LaunchedEffect(requested) { requested?.let { openId = it; OpenChat.id.value = null } }

@@ -9,7 +9,7 @@ import org.bouncycastle.crypto.params.AEADParameters
 import org.bouncycastle.crypto.params.KeyParameter
 import java.nio.ByteBuffer
 
-/** Who can be reached through other people (Network mode, stage 1). Shown on the contacts page as "Reachable via X". */
+/** Who can be reached through other people (Extended reach, stage 1). Shown on the contacts page as "Reachable via X". */
 data class Reach(val via: String, val viaName: String, val hops: Int, val seen: Long)
 
 object RelayState { val reach = MutableStateFlow<Map<String, Reach>>(emptyMap()) }
@@ -21,7 +21,8 @@ object RelayState { val reach = MutableStateFlow<Map<String, Reach>>(emptyMap())
  */
 internal class Relay(private val identity: Identity, private val name: () -> String, private val store: Store,
             private val channels: () -> Map<String, Channel>, private val enabled: () -> Boolean,
-                     private val onText: (src: String, mid: String, text: String) -> Unit) {
+                     private val onText: (src: String, mid: String, text: String) -> Unit,
+                     private val onGroupText: (src: String, gid: String, mid: String, text: String) -> Unit) {
     private class Route(val via: String, val hops: Int, val ts: Long, val seen: Long, val name: String, val xpub: ByteArray)
     private val routes = HashMap<String, Route>()
     private val xpub = x25519Public(identity.secret.copyOfRange(32, 64))
@@ -88,13 +89,16 @@ internal class Relay(private val identity: Identity, private val name: () -> Str
     }
 
     /** Hands a private message to the neighbour that leads to [dst]. False when there is no route (the message stays queued). */
-    fun sendText(dst: String, mid: String, text: String): Boolean {
+    fun sendText(dst: String, mid: String, text: String): Boolean = send(dst, mid, "T$text")
+    fun sendGroup(dst: String, mid: String, gid: String, text: String): Boolean = send(dst, mid, "G$gid\n$text")
+
+    private fun send(dst: String, mid: String, plain: String): Boolean {
         if (!enabled()) return false
         val r = synchronized(routes) { routes[dst] } ?: return false
         val ch = nextHop(dst) ?: return false
         val me = identity.peerId
         val eph = Protocol.randomBytes(32); val epub = x25519Public(eph)
-        val ct = aead(true, key(x25519Shared(eph, r.xpub), me, dst), "$me$dst$mid".toByteArray(), text.toByteArray(Charsets.UTF_8))
+        val ct = aead(true, key(x25519Shared(eph, r.xpub), me, dst), "$me$dst$mid".toByteArray(), plain.toByteArray(Charsets.UTF_8))
         ch.post("RELAY_MSG", mapOf("src" to me, "dst" to dst, "mid" to mid, "hops" to 0L, "eph" to epub, "ct" to ct, "sig" to identity.sign(msgData(me, dst, mid, epub, ct))))
         return true
     }
@@ -112,7 +116,10 @@ internal class Relay(private val identity: Identity, private val name: () -> Str
         if (store.contact(src)?.state != "ACCEPTED" || known == null || peerIdOf(known) != src) return
         val eph = b["eph"] as ByteArray; val ct = b["ct"] as ByteArray
         if (!verifySignature(known, b["sig"] as ByteArray, msgData(src, dst, mid, eph, ct))) return
-        val text = runCatching { String(aead(false, key(x25519Shared(identity.secret.copyOfRange(32, 64), eph), src, me), "$src$me$mid".toByteArray(), ct), Charsets.UTF_8) }.getOrNull() ?: return
+        val plain = runCatching { String(aead(false, key(x25519Shared(identity.secret.copyOfRange(32, 64), eph), src, me), "$src$me$mid".toByteArray(), ct), Charsets.UTF_8) }.getOrNull() ?: return
+        if (plain.startsWith("G")) { val body = plain.drop(1); onGroupText(src, body.substringBefore('\n'), mid, body.substringAfter('\n', "")); return }      // group messages are not acknowledged one by one
+        if (!plain.startsWith("T")) return
+        val text = plain.drop(1)
         onText(src, mid, text)
         nextHop(src)?.post("RELAY_ACK", mapOf("src" to me, "dst" to src, "mid" to mid, "hops" to 0L, "sig" to identity.sign(ackData(me, src, mid))))
     }

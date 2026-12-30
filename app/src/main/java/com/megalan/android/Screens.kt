@@ -345,9 +345,10 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
             Toggle("settings", "do_not_disturb", "Do not disturb", default = false, detail = "Mutes message notifications")
             Toggle("settings", "ring_forever", "Calls ring until answered", detail = "Calls keep ringing until answered or cancelled. Off: stops after about 45 seconds")
         } }
-        item { SettingsCard("Network mode", Ic.globe) {
-            Toggle("settings", "network_relay", "Network mode", default = false, detail = "Reach contacts through other people's devices, up to 8 away. Contacts you can only reach through others show \u201cReachable via \u2026\u201d, and private text messages to them go through those devices, end-to-end encrypted. Files, calls and group messages still need a direct link.")
+        item { SettingsCard("Extended reach", Ic.globe) {
+            Toggle("settings", "network_relay", "Extended reach", default = false, detail = "Reach contacts through other people's devices, up to 8 away. Contacts you can only reach through others show \u201cReachable via \u2026\u201d, and private and group text messages to them go through those devices, end-to-end encrypted. Files, calls and screen sharing still need a direct link.")
         } }
+        item { UpdatesCard() }
         item { ShareCard() }
         item { ReliabilityCard() }
         item { BackupCard() }
