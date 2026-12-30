@@ -206,6 +206,7 @@ class CallManager internal constructor(
     private fun sendFrame(l: Live, jpeg: ByteArray) {
         if (!l.established || l.closed || !l.sharing || jpeg.size > 900_000) return
         val ch = channel(l.peer) ?: return                    // the link is being re-opened: the next picture goes out as soon as it is back
+        l.capture?.congestion(ch.backlog > 1)                 // a slow connection makes the pictures smaller and rarer
         if (ch.backlog > 1) return                            // still sending the last picture: skip this one instead of building a delay
         ch.post("CALL_SCREEN", mapOf("cid" to l.cid, "jpeg" to jpeg))
     }
