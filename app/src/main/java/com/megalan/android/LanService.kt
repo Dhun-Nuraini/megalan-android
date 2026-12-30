@@ -25,12 +25,20 @@ class LanService : Service(), CallHooks {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_EXIT) { exitApp(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_ANSWER || intent?.action == ACTION_REJECT) {      // buttons on the incoming-call notification
+            val calls = node?.calls
+            if (intent.action == ACTION_REJECT) calls?.decline() else {
+                calls?.accept()
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }
+            stopRing(); return START_STICKY
+        }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("lan", "Connection", NotificationManager.IMPORTANCE_LOW))
         val notification = Notification.Builder(this, "lan")
             .setContentTitle("MegaLAN")
-            .setContentText("Listening · tap to open")
-            .setContentIntent(PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setContentText("Listening for nearby users")
+            .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Exit",
                 PendingIntent.getService(this, 2, Intent(this, LanService::class.java).setAction(ACTION_EXIT), PendingIntent.FLAG_IMMUTABLE)).build())
             .setSmallIcon(R.drawable.ic_stat_megalan)
@@ -106,7 +114,13 @@ class LanService : Service(), CallHooks {
         manager.notify(CALL_NOTIFICATION, Notification.Builder(this, "calls")
             .setSmallIcon(android.R.drawable.sym_call_incoming).setContentTitle(name)
             .setContentText(if (screen) "Wants to share their screen" else "Incoming voice call")
-            .setCategory(Notification.CATEGORY_CALL).setFullScreenIntent(open, true).setOngoing(true).build())
+            .setCategory(Notification.CATEGORY_CALL).setFullScreenIntent(open, true).setOngoing(true)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Reject",
+                PendingIntent.getService(this, 3, Intent(this, LanService::class.java).setAction(ACTION_REJECT), PendingIntent.FLAG_IMMUTABLE)).build())
+            .addAction(Notification.Action.Builder(null, "Answer",
+                PendingIntent.getService(this, 4, Intent(this, LanService::class.java).setAction(ACTION_ANSWER), PendingIntent.FLAG_IMMUTABLE)).build())
+            .build())
         ui.post {
             runCatching {
                 ringtone = android.media.RingtoneManager.getRingtone(this,
@@ -181,6 +195,8 @@ class LanService : Service(), CallHooks {
     companion object {
         const val CALL_NOTIFICATION = 7
         const val ACTION_EXIT = "com.megalan.android.EXIT"
+        const val ACTION_ANSWER = "com.megalan.android.ANSWER"
+        const val ACTION_REJECT = "com.megalan.android.REJECT"
         var node: Node? = null
             private set
     }

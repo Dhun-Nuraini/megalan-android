@@ -446,10 +446,20 @@ class CallManager internal constructor(
     private fun startAudio(l: Live) {
         l.workers += thread(isDaemon = true) {   // microphone
             val minimum = AudioRecord.getMinBufferSize(Voice.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val record = try {
-                AudioRecord(if (l.viaTcp) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION, Voice.RATE, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, 8000))
-            } catch (e: Exception) { null }
+            // The microphone can still be busy for a moment as the phone switches into call mode, which made a call sometimes start without
+            // the other side hearing anything. Try a few times, and fall back to the plain microphone, before giving up.
+            var found: AudioRecord? = null
+            for (attempt in 0 until 4) {
+                if (l.closed) return@thread
+                val source = if (l.viaTcp || attempt >= 2) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                found = try {
+                    AudioRecord(source, Voice.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, 8000))
+                } catch (e: Exception) { null }
+                if (found != null && found.state == AudioRecord.STATE_INITIALIZED) break
+                found?.release(); found = null
+                Thread.sleep(400)
+            }
+            val record = found
             if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
                 LanState.status.value = "The microphone is not available: you can listen but not speak"; record?.release(); return@thread
             }

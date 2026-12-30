@@ -258,6 +258,9 @@ class Node(private val identity: Identity, private val name: String, private val
                 val targets = store.groups.change(identity, gid, "ADD", mapOf("member" to contactId, "pub" to key, "name" to contact?.name.orEmpty()))
                 if (targets.isEmpty()) { toast("Could not add $who: this group's data could not be read."); return@launch }
                 targets.forEach { flush(it) }
+                // The invitation also lands in their private chat with us, so it is easy to find.
+                val gname = store.groups.nameOf(gid, "")
+                if (store.send(contactId, "You are invited to join the group \u201c${gname.ifBlank { "new group" }}\u201d. Open Chats and accept the invitation.", null, false)) flushChat(contactId)
             } catch (e: GroupError) {
                 toast("Could not add $who: ${e.message}"); return@launch
             } catch (e: Exception) {

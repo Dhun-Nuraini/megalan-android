@@ -81,26 +81,10 @@ private fun HomePage(store: Store, version: Int, contacts: List<Contact>, name: 
         item {
             Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("MEGALAN", color = Pc.accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                    Text("Welcome back, ${name.ifBlank { "there" }}", color = Pc.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    Text("MEGALAN", color = Pc.accent, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
                 }
                 Avatar(name, size = 44.dp)
             }
-        }
-        item {
-            CardBox { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Pc.accentBg), contentAlignment = Alignment.Center) { Ico(Ic.wifi, Pc.accent, 22.dp) }
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("Local network", color = Pc.text, fontWeight = FontWeight.SemiBold)
-                    OneLine(status, Pc.muted, 13)
-                    if (address.isNotBlank()) Text("Your address: $address", color = Pc.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-                        modifier = Modifier.clickable { runCatching {
-                            context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("MegaLAN address", address.substringBefore(" ")))
-                            android.widget.Toast.makeText(context, "Address copied", android.widget.Toast.LENGTH_SHORT).show()
-                        } })
-                }
-                Pill("$online online")
-            } }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -244,9 +228,27 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
     val waiting = contacts.filter { it.state == "PENDING" && it.direction != "IN" }
     val nearby = peers.values.filter { p -> contacts.none { it.id == p.id } }.sortedBy { it.name.lowercase() }
     var removing by remember { mutableStateOf<Contact?>(null) }
+    var profileOf by remember { mutableStateOf<Contact?>(null) }
+    profileOf?.let { c -> ProfileDialog(c, peers[c.id] != null, { open(c.id) }) { profileOf = null } }
     removing?.let { c -> RemoveContactDialog(c.name.ifBlank { c.id.take(8) }, { removing = null }) { LanService.node?.removeContact(c.id); removing = null } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { PageTitle("Contacts", "People on your local network") }
+        item {
+            val address by LanState.address.collectAsState()
+            val context = LocalContext.current
+            if (address.isNotBlank()) CardBox(onClick = { runCatching {
+                context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("MegaLAN address", address.substringBefore(" ")))
+                android.widget.Toast.makeText(context, "Address copied", android.widget.Toast.LENGTH_SHORT).show() } }) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Ico(Ic.wifi, Pc.accent, 22.dp)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("Your address", color = Pc.muted, fontSize = 12.sp)
+                        Text(address, color = Pc.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    Text("Tap to copy", color = Pc.muted, fontSize = 12.sp)
+                }
+            }
+        }
         if (requests.isNotEmpty()) item { SectionTitle("Requests") }
         items(requests, key = { "q" + it.id }) { c ->
             CardBox { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -269,6 +271,7 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
                     OneLine(line.ifBlank { if (on) "Online" else "Offline" }, if (on) Pc.ok else Pc.muted, 13)
                 }
                 CallButtons(c.id)
+                IconAction(Ic.info, "Profile", Pc.muted) { profileOf = c }
                 IconAction(Ic.trash, "Remove contact", Pc.muted) { removing = c }
             } }
         }

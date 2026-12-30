@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -44,10 +45,10 @@ fun AttachButton(peer: String) {
     }
     fun uriOf(f: java.io.File) = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".share", f)
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        pending?.let { (f, v) -> if (ok && f.length() > 0) captured = f to v else f.delete() }; pending = null
+        pending?.let { (f, v) -> if (ok && f.length() > 0) { saveToCamera(context, f, v); captured = f to v } else f.delete() }; pending = null
     }
     val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
-        pending?.let { (f, v) -> if (ok && f.length() > 0) captured = f to v else f.delete() }; pending = null
+        pending?.let { (f, v) -> if (ok && f.length() > 0) { saveToCamera(context, f, v); captured = f to v } else f.delete() }; pending = null
     }
     Box {
         IconAction(Ic.paperclip, "Attach", Pc.muted) { open = true }
@@ -78,6 +79,23 @@ fun AttachButton(peer: String) {
     }
 }
 
+/** Keeps a copy of every photo or video taken from MegaLAN in the phone's own Camera folder (DCIM/Camera), so it shows up in the gallery. */
+fun saveToCamera(context: android.content.Context, file: java.io.File, video: Boolean) {
+    runCatching {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, if (video) "video/mp4" else "image/jpeg")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/Camera")
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val table = if (video) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val resolver = context.contentResolver
+        val uri = resolver.insert(table, values) ?: return
+        resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+        resolver.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+    }
+}
+
 /** One-line summary above the composer while uploads are running. */
 @Composable
 fun UploadStatus(list: List<Transfer>) {
@@ -89,26 +107,36 @@ fun UploadStatus(list: List<Transfer>) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TransferCard(t: Transfer) {
+fun TransferCard(t: Transfer, chatName: String = "") {
     val context = LocalContext.current
     val progress by TransferProgress.all.collectAsState()
     var renaming by remember { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
     val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) { transfers()?.remove(t.id); transfers()?.send(t.chat, listOf(it), false) }
     }
     val p = progress[t.id]
     fun size(n: Long) = Formatter.formatShortFileSize(context, n)
     val failed = t.state in setOf("FAILED", "REJECTED", "CANCELLED")
+    val fileUri = if (t.kind == "FILE") (if (t.out) t.source else t.saved).takeIf { it.isNotBlank() && (t.out || t.state == "COMPLETED") }?.let { Uri.parse(it) } else null
+    fun openIt() {
+        val intent = if (t.kind == "FILE") {
+            val uri = fileUri ?: return
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, context.contentResolver.getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } else if (t.state == "COMPLETED") Intent(DownloadManager.ACTION_VIEW_DOWNLOADS) else return
+        runCatching { context.startActivity(intent) }
+    }
+    fun shareIt() {
+        val uri = fileUri ?: return
+        val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "*/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { context.startActivity(Intent.createChooser(send, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (t.out) Alignment.End else Alignment.Start) {
-        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(Pc.card).border(1.dp, Pc.border, RoundedCornerShape(14.dp)).padding(12.dp)) {
-            val media = mediaUri(t)
-            val mk = mediaKindOf(t.name)
-            if (media != null && mk != null) Box(Modifier.padding(bottom = 10.dp)) {
-                if (mk == MediaKind.AUDIO) AudioPill(media, t.name) else MediaPreview(media, mk)
-            }
+        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(Pc.card).border(1.dp, Pc.border, RoundedCornerShape(14.dp)).combinedClickable(onClick = { openIt() }, onLongClick = { menu = true }).padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Pc.accentBg), contentAlignment = Alignment.Center) { Ico(kindIcon(t.kind, t.name), Pc.accent, 22.dp) }
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -134,32 +162,45 @@ fun TransferCard(t: Transfer) {
                 Text("${size(p.done)} of ${size(p.total)} · ${size(p.bytesPerSecond)}/s", color = Pc.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
             }
             if (t.state == "CONFLICT") Text("The PC already has a file with this name.", color = Pc.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-            FlowRow(Modifier.padding(top = 4.dp)) {
-                @Composable fun action(label: String, icon: Int, danger: Boolean = false, run: () -> Unit) =
-                    TextButton(run) { Ico(icon, if (danger) Pc.danger else Pc.accent, 16.dp); Spacer(Modifier.width(5.dp)); Text(label, color = if (danger) Pc.danger else Pc.accent, fontSize = 13.sp) }
-                if (t.state == "CONFLICT") {
-                    action("Keep both", Ic.copy) { transfers()?.keepBoth(t.id) }
-                    action("Replace on PC", Ic.refresh) { transfers()?.overwrite(t.id) }
-                }
-                if (t.out && !t.finished) action("Rename", Ic.pencil) { renaming = t.name }
-                if (t.out && (t.state == "SENDING" || t.state == "QUEUED")) action("Pause", Ic.pause) { transfers()?.pause(t.id) }
-                if (t.state == "PAUSED" && t.out) action("Resume", Ic.play) { transfers()?.resume(t.id) }
-                if (!t.finished) action("Cancel", Ic.x, true) { transfers()?.cancel(t.id) }
-                if (t.out && (t.state == "FAILED" || t.state == "CANCELLED")) action("Retry", Ic.refresh) { transfers()?.retry(t.id) }
-                if (t.finished) {
-                    if (t.out && t.kind == "FILE" && !t.chat.startsWith("g:")) action("Change file", Ic.file) { pickReplacement.launch(arrayOf("*/*")) }
-                    action("Remove", Ic.trash, true) { transfers()?.remove(t.id) }
-                }
-                if (t.state == "COMPLETED" && !t.out) action(if (t.kind == "FILE") "Open" else "Open Downloads", Ic.folder) {
-                    val intent = if (t.kind == "FILE") {
-                        val uri = Uri.parse(t.saved)
-                        Intent(Intent.ACTION_VIEW).setDataAndType(uri, context.contentResolver.getType(uri))
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    } else Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-                    runCatching { context.startActivity(intent) }
-                }
+            if (t.state == "CONFLICT") Row {
+                TextButton({ transfers()?.keepBoth(t.id) }) { Text("Keep both", color = Pc.accent, fontSize = 13.sp) }
+                TextButton({ transfers()?.overwrite(t.id) }) { Text("Replace on PC", color = Pc.accent, fontSize = 13.sp) }
+            }
+            if (t.finished.not() && t.state != "CONFLICT") Text("Press and hold for options", color = Pc.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            DropdownMenu(menu, { menu = false }, containerColor = Pc.raised) {
+                @Composable fun item(label: String, icon: Int, danger: Boolean = false, run: () -> Unit) =
+                    DropdownMenuItem({ Text(label, color = if (danger) Pc.danger else Pc.text) }, { menu = false; run() }, leadingIcon = { Ico(icon, if (danger) Pc.danger else Pc.muted, 20.dp) })
+                if (fileUri != null || (t.kind != "FILE" && t.state == "COMPLETED")) item(if (t.kind == "FILE") "Open" else "Open Downloads", Ic.folder) { openIt() }
+                if (fileUri != null) item("Share", Ic.forward) { shareIt() }
+                item("Details", Ic.info) { details = true }
+                item("Copy name", Ic.copy) { (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("file", t.name)) }
+                if (t.out && !t.finished) item("Rename", Ic.pencil) { renaming = t.name }
+                if (t.out && (t.state == "SENDING" || t.state == "QUEUED")) item("Pause", Ic.pause) { transfers()?.pause(t.id) }
+                if (t.state == "PAUSED" && t.out) item("Resume", Ic.play) { transfers()?.resume(t.id) }
+                if (t.out && (t.state == "FAILED" || t.state == "CANCELLED")) item("Retry", Ic.refresh) { transfers()?.retry(t.id) }
+                if (t.out && t.finished && t.kind == "FILE" && !t.chat.startsWith("g:")) item("Change file", Ic.file) { pickReplacement.launch(arrayOf("*/*")) }
+                if (!t.finished) item("Cancel", Ic.x, true) { transfers()?.cancel(t.id) }
+                if (t.finished) item("Remove", Ic.trash, true) { transfers()?.remove(t.id) }
             }
         }
+    }
+    if (details) {
+        val kind = if (t.kind == "FILE") (context.contentResolver.getType(fileUri ?: Uri.EMPTY) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.', "").lowercase()) ?: "File") else "Folder"
+        val rows = buildList {
+            add("Name" to t.name)
+            add("Type" to kind)
+            add("Size" to size(t.size))
+            if (t.kind != "FILE") add("Contains" to "${t.files} files, ${t.dirs} folders")
+            add("Direction" to if (t.out) "Sent" else "Received")
+            add((if (t.out) "To" else "From") to chatName.ifBlank { t.peer.take(8) })
+            if (t.chat.startsWith("g:")) add("Chat" to "Group")
+            add("Date" to android.text.format.DateFormat.format("d MMM yyyy, HH:mm", t.time).toString())
+            add("Status" to t.state.lowercase().replaceFirstChar { it.uppercase() } + (if (t.error.isNotBlank()) " · ${t.error}" else ""))
+            if (!t.out && t.state == "COMPLETED") add("Saved in" to "Downloads/MegaLAN/" + com.megalan.android.core.Manifest.sanitize(chatName.ifBlank { t.peer.take(8) }))
+        }
+        AlertDialog(onDismissRequest = { details = false }, containerColor = Pc.panel, title = { Text("Details", color = Pc.text) },
+            text = { Column { rows.forEach { (k, v) -> Column(Modifier.padding(bottom = 8.dp)) { Text(k, color = Pc.muted, fontSize = 12.sp); Text(v, color = Pc.text, fontSize = 14.sp) } } } },
+            confirmButton = { TextButton({ details = false }) { Text("Close", color = Pc.accent) } })
     }
     renaming?.let { value ->
         AlertDialog(

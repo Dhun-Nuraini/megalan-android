@@ -52,6 +52,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
     val gid = if (contact.id.startsWith("g:")) contact.id.drop(2) else null
     val group = remember(contact.id, version) { gid?.let { store.groups.state(it) } }
     var info by remember { mutableStateOf(false) }
+    var profile by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var draft by rememberSaveable(contact.id) { mutableStateOf("") }
     var replyId by rememberSaveable(contact.id) { mutableStateOf<String?>(null) }
@@ -101,13 +102,14 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
         else -> contact.name
     }
 
+    if (profile) ProfileDialog(contact, peers[contact.id] != null, null) { profile = false }
     Column(Modifier.fillMaxSize().background(Pc.bg)) {
         // ---- header
         Row(Modifier.fillMaxWidth().background(Pc.panel).padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Ic.arrowLeft, "Back", Pc.text, onClick = back)
             if (gid != null) GroupAvatar(group?.icon ?: ByteArray(0), 40.dp)
             else Avatar(contact.name, contact.id, 40.dp, online = if (self) null else peers[contact.id] != null, self = self)
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp).clickable(enabled = gid != null) { info = true }) {
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp).clickable(enabled = !self) { if (gid != null) info = true else profile = true }) {
                 OneLine(contact.name, Pc.text, 17, FontWeight.SemiBold)
                 val kinds by Platforms.map.collectAsState()
                 val kind = if (kinds[contact.id] != null) Platforms.label(contact.id) else null
@@ -129,6 +131,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
                     MenuItem(Ic.search, if (query == null) "Search in chat" else "Close search") { query = if (query == null) "" else null; more = false }
                     if (gid != null) MenuItem(Ic.info, "Group info") { info = true; more = false }
                     if (!self && gid == null) {
+                        MenuItem(Ic.info, "Profile") { profile = true; more = false }
                         MenuItem(Ic.shield, "Safety number") { safety = true; more = false }
                         MenuItem(Ic.monitor, "Remote control a PC") { if (reachable(context, contact.id)) LanService.node?.remote?.open(contact.id); more = false }
                         MenuItem(Ic.trash, "Remove contact", Pc.danger) { removeAsk = true; more = false }
@@ -157,7 +160,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
             }
             LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 itemsIndexed(timeline, key = { _, (_, x) -> if (x is Message) "m" + x.id else "t" + (x as Transfer).id }) { index, (_, item) ->
-                    if (item is Transfer) { Box(Modifier.padding(vertical = 2.dp)) { if (item.voice) VoiceCard(item) else TransferCard(item) }; return@itemsIndexed }
+                    if (item is Transfer) { Box(Modifier.padding(vertical = 2.dp)) { if (item.voice) VoiceCard(item) else TransferCard(item, contact.name) }; return@itemsIndexed }
                     val m = item as Message
                     val older = timeline.getOrNull(index + 1)?.second as? Message
                     val head = older == null || senderOf(older) != senderOf(m) || m.time - older.time > 5 * 60_000
