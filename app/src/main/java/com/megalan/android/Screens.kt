@@ -290,7 +290,7 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
                         Ico(Ic.swap, Pc.accent, 13.dp); Spacer(Modifier.width(4.dp))
                         OneLine("Reachable via ${via.viaName}" + if (via.hops > 1) " \u00b7 ${via.hops} hops" else "", Pc.accent, 13)
                     } else OneLine(line.ifBlank { if (on) "Online" else "Offline" }, if (on) Pc.ok else Pc.muted, 13)
-                    if (kinds[c.id] != null) OneLine(Platforms.label(c.id), Pc.muted, 11)
+                    if (kinds[c.id] != null) OneLine(Platforms.label(c.id).orEmpty(), Pc.muted, 11)
                 }
                 CallButtons(c.id)
                 Box {
