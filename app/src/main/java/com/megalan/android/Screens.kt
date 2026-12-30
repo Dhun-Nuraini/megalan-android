@@ -223,10 +223,13 @@ private fun ChatsPage(store: Store, version: Int, contacts: List<Contact>, name:
 private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
     val peers by LanState.peers.collectAsState()
     var address by rememberSaveable { mutableStateOf("") }
-    val known = contacts.filter { it.state == "ACCEPTED" }
+    var search by rememberSaveable { mutableStateOf("") }
+    val q = search.trim().lowercase()
+    fun matches(name: String, id: String) = q.isEmpty() || name.lowercase().contains(q) || id.lowercase().startsWith(q)
+    val known = contacts.filter { it.state == "ACCEPTED" && matches(it.name, it.id) }
     val requests = contacts.filter { it.state == "PENDING" && it.direction == "IN" }
     val waiting = contacts.filter { it.state == "PENDING" && it.direction != "IN" }
-    val nearby = peers.values.filter { p -> contacts.none { it.id == p.id } }.sortedBy { it.name.lowercase() }
+    val nearby = peers.values.filter { p -> contacts.none { it.id == p.id } && matches(p.name, p.id) }.sortedBy { it.name.lowercase() }
     var removing by remember { mutableStateOf<Contact?>(null) }
     var profileOf by remember { mutableStateOf<Contact?>(null) }
     profileOf?.let { c -> ProfileDialog(c, peers[c.id] != null, { open(c.id) }) { profileOf = null } }
@@ -249,6 +252,7 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
                 }
             }
         }
+        item { PcField(search, { search = it }, "Search contacts") }
         if (requests.isNotEmpty()) item { SectionTitle("Requests") }
         items(requests, key = { "q" + it.id }) { c ->
             CardBox { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -259,7 +263,8 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
             } }
         }
         item { SectionTitle("People") }
-        if (known.isEmpty()) item { Note("No contacts yet", "Devices on your Wi-Fi appear under Nearby. Tap Add to send a request.", Ic.users) }
+        if (known.isEmpty() && q.isNotEmpty()) item { Note("No matches", "No contact or nearby device matches \u201c${search.trim()}\u201d.", Ic.users) }
+        else if (known.isEmpty()) item { Note("No contacts yet", "Devices on your Wi-Fi appear under Nearby. Tap Add to send a request.", Ic.users) }
         items(known, key = { "p" + it.id }) { c ->
             val on = peers[c.id] != null
             val kinds by Platforms.map.collectAsState()
