@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.megalan.android.net.GameBus
 import com.megalan.android.net.LanState
+import com.megalan.android.net.RelayState
 
 /** The pages of the app, in the same order as the Windows app (file transfers live inside each chat). */
 private enum class Page(val label: String, val icon: Int) {
@@ -243,7 +244,7 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
                 context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("MegaLAN address", address.substringBefore(" ")))
                 android.widget.Toast.makeText(context, "Address copied", android.widget.Toast.LENGTH_SHORT).show() } }) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Ico(Ic.wifi, Pc.accent, 22.dp)
+                    Ico(Ic.globe, Pc.accent, 22.dp)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text("Your address", color = Pc.muted, fontSize = 12.sp)
                         Text(address, color = Pc.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -273,7 +274,9 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     OneLine(c.name.ifBlank { c.id.take(8) }, Pc.text, 15, FontWeight.SemiBold)
                     val line = listOf(if (kinds[c.id] != null) Platforms.label(c.id) else null, c.status.lowercase().replace('_', ' '), c.statusMessage).filter { !it.isNullOrBlank() }.joinToString(" · ")
-                    OneLine(line.ifBlank { if (on) "Online" else "Offline" }, if (on) Pc.ok else Pc.muted, 13)
+                    val via = RelayState.reach.collectAsState().value[c.id]
+                    val relayed = if (!on && via != null) "Reachable via ${via.viaName}" + if (via.hops > 1) " \u00b7 ${via.hops} hops" else "" else null
+                    OneLine(relayed ?: line.ifBlank { if (on) "Online" else "Offline" }, if (on) Pc.ok else Pc.muted, 13)
                 }
                 CallButtons(c.id)
                 IconAction(Ic.info, "Profile", Pc.muted) { profileOf = c }
@@ -287,7 +290,7 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
             } }
         }
         item { SectionTitle("Nearby") }
-        if (nearby.isEmpty()) item { Note("Looking for devices", "Other MegaLAN devices on this network will appear here.", Ic.wifi) }
+        if (nearby.isEmpty()) item { Note("Looking for devices", "Other MegaLAN devices on this network will appear here.", Ic.globe) }
         items(nearby, key = { "n" + it.id }) { p ->
             CardBox { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(p.name, p.id, online = true)
@@ -341,6 +344,9 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
             Toggle("settings", "notify_preview", "Show message previews")
             Toggle("settings", "do_not_disturb", "Do not disturb", default = false, detail = "Mutes message notifications")
             Toggle("settings", "ring_forever", "Calls ring until answered", detail = "Calls keep ringing until answered or cancelled. Off: stops after about 45 seconds")
+        } }
+        item { SettingsCard("Network mode", Ic.globe) {
+            Toggle("settings", "network_relay", "Network mode", default = false, detail = "Reach contacts through other people's devices, up to 8 away. For now this shows who is reachable (\u201cReachable via \u2026\u201d on Contacts). Sending messages this way comes in the next update.")
         } }
         item { ShareCard() }
         item { ReliabilityCard() }
@@ -468,7 +474,7 @@ private fun ShareScreen(close: () -> Unit) {
                 }
                 CardBox { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Ico(Ic.wifi, Pc.accent, 22.dp)
+                        Ico(Ic.globe, Pc.accent, 22.dp)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text("Phone nearby", color = Pc.text, fontWeight = FontWeight.SemiBold)
                             Text(if (ShareApp.running) ShareApp.status else "No internet needed. The other phone only needs a camera.", color = if (ShareApp.running) Pc.accent else Pc.muted, fontSize = 12.5.sp)
@@ -481,7 +487,7 @@ private fun ShareScreen(close: () -> Unit) {
                             Switch(sameWifi, { sameWifi = it }, colors = SwitchDefaults.colors(checkedTrackColor = Pc.accentSolid, checkedThumbColor = Color.White, uncheckedTrackColor = Pc.raised, uncheckedThumbColor = Pc.muted))
                         }
                         if (ShareApp.status.isNotEmpty()) Text(ShareApp.status, color = Pc.warn, fontSize = 13.sp)
-                        PrimaryButton("Start sharing", Ic.wifi, Modifier.fillMaxWidth()) { begin() }
+                        PrimaryButton("Start sharing", Ic.globe, Modifier.fillMaxWidth()) { begin() }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ShareApp.wifiQr?.let { QrStep(1, "Join Wi-Fi", "${ShareApp.ssid}\n${ShareApp.pass}", it, Modifier.weight(1f)) }
@@ -534,7 +540,7 @@ private fun ReliabilityCard() {
     val context = LocalContext.current
     val power = remember { context.getSystemService(android.os.PowerManager::class.java) }
     var exempt by remember { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
-    SettingsCard("Staying connected", Ic.wifi) {
+    SettingsCard("Staying connected", Ic.globe) {
         Text("Some phones close apps that run in the background. Allowing MegaLAN to ignore battery limits keeps messages and calls arriving.", color = Pc.muted, fontSize = 13.sp)
         if (exempt) Text("Battery limits are off for MegaLAN.", color = Pc.ok, fontSize = 13.sp)
         else SoftButton("Allow in the background", Ic.refresh, Modifier.fillMaxWidth()) {

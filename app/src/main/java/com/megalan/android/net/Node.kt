@@ -100,6 +100,8 @@ class Node(private val identity: Identity, private val name: String, private val
         { calls.active || Remote.state.value.peer != null },
         { prefs().getString("status", null) == "DO_NOT_DISTURB" }, { name })
 
+    internal val relay = Relay(identity, { name }, store, { channels }, { prefs().getBoolean("network_relay", false) })
+
     fun start() {
         val tcp = runCatching { ServerSocket(DEFAULT_TCP_PORT) }.getOrElse { ServerSocket(0) }
         server = tcp
@@ -117,6 +119,7 @@ class Node(private val identity: Identity, private val name: String, private val
         scope.launch { receiveLoop(socket) }
         scope.launch { announceLoop() }
         scope.launch { keepaliveLoop() }
+        scope.launch { relay.loop() }
         scope.launch { deliveryLoop() }
         scope.launch { backupLoop() }
         Platforms.init(appContext)
@@ -528,6 +531,7 @@ class Node(private val identity: Identity, private val name: String, private val
                 if (group != null && id in group.members && group.seq > have)
                     store.groups.history(gid, have).forEach { ch.post("GROUP_OP", mapOf("op" to it)) }
             }
+            "RELAY_PRESENCE" -> relay.onPresence(id, body)
             "GROUP_MSG" -> onGroupMessage(ch, body)
             "GROUP_BACKFILL" -> {      // earlier messages: only from the person who invited me, and only while I am in the group
                 val gid = body["gid"] as String
