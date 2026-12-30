@@ -49,6 +49,8 @@ class Groups internal constructor(private val store: Store) {
     }.sortedBy { it.group.name.lowercase() }
 
     /** I am a member and have accepted any invitation. */
+    fun inviter(gid: String) = inviteRow(gid)?.second.orEmpty()
+
     fun joined(gid: String) = state(gid)?.members?.containsKey(store.myId) == true && inviteRow(gid)?.first == "ACCEPTED"
 
     fun joinedWith(peer: String) = all().filter { joined(it.id) && peer in it.group.members }

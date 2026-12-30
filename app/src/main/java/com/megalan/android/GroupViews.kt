@@ -31,6 +31,7 @@ fun GroupDialog(store: Store, gid: String, group: Group, contacts: List<Contact>
     var name by remember { mutableStateOf(group.name) }
     var description by remember { mutableStateOf(group.description) }
     var confirmLeave by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(0) }
     fun change(kind: String, args: Map<String, Any?> = emptyMap()) { LanService.node?.changeGroup(gid, kind, args) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var iconError by remember { mutableStateOf(false) }
@@ -76,8 +77,9 @@ fun GroupDialog(store: Store, gid: String, group: Group, contacts: List<Contact>
                 }
                 if (group.can(me, "ADD_MEMBERS")) {
                     Text("Add a contact", style = MaterialTheme.typography.titleSmall)
+                    TextButton({ history = (history + 1) % historyChoices.size }) { Text("Earlier messages: " + historyChoices[history].first, color = Pc.accent) }
                     contacts.filter { it.state == "ACCEPTED" && it.id !in group.members }.forEach { c ->
-                        TextButton({ LanService.node?.addMember(gid, c.id) }) { Ico(Ic.userPlus, Pc.accent, 18.dp); Spacer(Modifier.width(8.dp)); Text(c.name) }
+                        TextButton({ LanService.node?.addMember(gid, c.id, historyChoices[history].second) }) { Ico(Ic.userPlus, Pc.accent, 18.dp); Spacer(Modifier.width(8.dp)); Text(c.name) }
                     }
                 }
                 if (mine != null) TextButton({
@@ -87,5 +89,7 @@ fun GroupDialog(store: Store, gid: String, group: Group, contacts: List<Contact>
         },
     )
 }
+
+private val historyChoices = listOf("Don't share" to 0, "Share the last 25" to 25, "Share the last 100" to 100, "Share everything" to -1)
 
 private fun rank(role: String) = when (role) { "OWNER" -> 2; "ADMIN" -> 1; else -> 0 }

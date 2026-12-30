@@ -85,6 +85,7 @@ val SCHEMAS: Map<String, Map<String, F>> = mapOf(
     "CHAT_STATE" to mapOf("gid" to F(Kind.STR, 32, false), "state" to F(Kind.STR, 10, true)),
     "GROUP_OP" to mapOf("op" to F(Kind.BYTES, 16384, true)),
     "GROUP_HAVE" to mapOf("gid" to F(Kind.STR, 32, true), "seq" to F(Kind.INT, null, true)),
+    "GROUP_BACKFILL" to mapOf("gid" to F(Kind.STR, 32, true), "from" to F(Kind.STR, 32, true), "mid" to F(Kind.STR, 32, true), "text" to F(Kind.STR, 20000, true), "ts" to F(Kind.INT, null, true)),
     "GROUP_MSG" to mapOf("gid" to F(Kind.STR, 32, true), "mid" to F(Kind.STR, 32, true), "text" to F(Kind.STR, 20000, true), "reply_to" to F(Kind.STR, 80, false), "fwd" to F(Kind.BOOL, null, false)),
     "ERROR" to mapOf("code" to F(Kind.STR, 32, true), "detail" to F(Kind.STR, 200, false)),
 )

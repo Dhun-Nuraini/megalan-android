@@ -309,10 +309,10 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
     fun pending(id: String) = messageRows("WHERE peer_id=? AND mine=1 AND state='PENDING' AND deleted=0 ORDER BY created_at, rowid LIMIT 200", id)
 
     private fun add(id: String, peer: String, mine: Boolean, body: String, state: String,
-                    replyTo: String? = null, forwarded: Boolean = false): Boolean {
+                    replyTo: String? = null, forwarded: Boolean = false, createdAt: Long? = null, alreadyRead: Boolean = false): Boolean {
         val row = writableDatabase.insertWithOnConflict("messages", null, ContentValues().apply {
             put("id", id); put("peer_id", peer); put("mine", if (mine) 1 else 0); put("body", body)
-            put("state", state); put("read", if (mine) 1 else 0); put("created_at", System.currentTimeMillis())
+            put("state", state); put("read", if (mine || alreadyRead) 1 else 0); put("created_at", createdAt ?: System.currentTimeMillis())
             put("reply_to", replyTo); put("fwd", if (forwarded) 1 else 0)
         }, SQLiteDatabase.CONFLICT_IGNORE)
         if (row == -1L) return false
@@ -351,6 +351,12 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
 
     fun receiveGroup(gid: String, from: String, mid: String, text: String, replyTo: String?, forwarded: Boolean) =
         add("$from:$mid", "g:$gid", false, text, "DELIVERED", replyTo, forwarded)
+
+    /** An earlier group message handed over by the person who invited me. It keeps its original time and is not counted as unread. */
+    fun receiveBackfill(gid: String, from: String, mid: String, text: String, ts: Long) {
+        if (from == myId || !validText(text)) return
+        add("$from:$mid", "g:$gid", false, text, "DELIVERED", createdAt = ts.coerceIn(0L, System.currentTimeMillis()), alreadyRead = true)
+    }
 
     fun publicKey(id: String) = query("SELECT public_key FROM contacts WHERE peer_id=?", id) { it.getBlob(0) }.firstOrNull()
 
