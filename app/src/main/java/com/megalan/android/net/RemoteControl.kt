@@ -37,6 +37,7 @@ class RemoteControl internal constructor(
         var seq = 0L
         val input = ArrayDeque<Map<String, Any?>>()   // guarded by itself
         val jobs = ArrayList<Job>()
+        val sound = ScreenSound()
     }
 
     @Volatile private var session: Session? = null
@@ -111,7 +112,7 @@ class RemoteControl internal constructor(
 
     private fun finish(s: Session, why: String, tell: Boolean) {
         session = null
-        s.closed = true
+        s.closed = true; s.sound.release()
         if (tell) {
             s.ch.post("RA_END", mapOf("sid" to s.sid))
             s.ch.post("CALL_END", mapOf("cid" to s.cid, "reason" to "hangup"))
@@ -169,6 +170,7 @@ class RemoteControl internal constructor(
                 "CALL_SCREEN" -> if (Remote.state.value.viewing) (b["jpeg"] as? ByteArray)?.let { jpeg ->
                     BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let { if (!s.closed) Remote.frame.value = it }
                 }
+                "CALL_SCREEN_AUDIO" -> if (Remote.state.value.viewing) (b["pcm"] as? ByteArray)?.let { if (!s.closed) s.sound.play(it) }
                 "CALL_DECLINE" -> finish(s, "The PC declined", false)
                 "CALL_BUSY" -> finish(s, "The PC is busy in another call", false)
                 "CALL_END" -> finish(s, "The PC ended the session", false)

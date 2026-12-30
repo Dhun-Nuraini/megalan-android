@@ -130,6 +130,8 @@ class CallManager internal constructor(
         @Volatile var sharing = false
         @Volatile var capture: ScreenCapture? = null
         val screenIn = Media.Reassembler()
+        val sound = ScreenSound()
+        @Volatile var soundSeq = 0L
         var screenTs = 0L
         val workers = ArrayList<Thread>()
 
@@ -191,7 +193,7 @@ class CallManager internal constructor(
         live = l
         hooks.screenMode(true)
         try {
-            l.capture = ScreenCapture(context, resultCode, data, { jpeg -> sendFrame(l, jpeg) },
+            l.capture = ScreenCapture(context, resultCode, data, { jpeg -> sendFrame(l, jpeg) }, { pcm -> sendSound(l, pcm) },
                 { act { if (live === l) { l.ch.post("CALL_END", mapOf("cid" to l.cid, "reason" to "hangup")); end(l, "Screen sharing stopped", if (l.established) "COMPLETED" else "CANCELLED") } } })
         } catch (e: Exception) {
             live = null; hooks.screenMode(false); LanState.status.value = "Screen capture could not start: ${e.message}"; return@act
@@ -201,6 +203,13 @@ class CallManager internal constructor(
         ch.post("CALL_INVITE", mapOf("cid" to l.cid, "video" to false, "port" to 0L, "mode" to "SCREEN"))   // pictures travel on this same connection: no media port
         l.jobs += scope.launch { delay(ringMs()); act { if (live === l && !l.established && CallBus.state.value.phase <= CallPhase.RINGING) {
             l.ch.post("CALL_END", mapOf("cid" to l.cid, "reason" to "no_answer")); end(l, "No answer", "NO_ANSWER") } } }
+    }
+
+    /** The sound this phone is playing travels with the screen (a 100 ms piece at a time, written from the capture thread so it paces itself). */
+    private fun sendSound(l: Live, pcm: ByteArray) {
+        if (!l.established || l.closed || !l.sharing) return
+        val ch = channel(l.peer) ?: return
+        runCatching { ch.send("CALL_SCREEN_AUDIO", mapOf("cid" to l.cid, "seq" to l.soundSeq++, "pcm" to pcm)) }
     }
 
     private fun sendFrame(l: Live, jpeg: ByteArray) {
@@ -304,6 +313,7 @@ class CallManager internal constructor(
                 if (l.established) "COMPLETED" else if (l.incoming) "MISSED" else "CANCELLED")
             "CALL_SCREEN" -> if (l.screen && !l.sharing && l.established)
                 (b["jpeg"] as? ByteArray)?.let { jpeg -> BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let { CallBus.remoteScreen.value = it } }
+            "CALL_SCREEN_AUDIO" -> if (l.screen && !l.sharing && l.established) (b["pcm"] as? ByteArray)?.let { l.sound.play(it) }
             "CALL_VOICE" -> if (l.viaTcp && l.established) {
                 val pcm = b["pcm"] as? ByteArray
                 if (pcm != null && pcm.size == Media.FRAME_BYTES) { l.lastPacket = System.currentTimeMillis(); l.jitter.push((b["seq"] as Number).toLong(), pcm) }
@@ -348,7 +358,7 @@ class CallManager internal constructor(
         l.closed = true
         repeat(2) { l.udp(Media.BYE, ByteArray(0)) }
         l.jobs.forEach { it.cancel() }
-        runCatching { l.capture?.stop(false) }; l.capture = null
+        runCatching { l.capture?.stop(false) }; l.capture = null; l.sound.release()
         l.socket.close()
         l.workers.forEach { it.interrupt() }
     }

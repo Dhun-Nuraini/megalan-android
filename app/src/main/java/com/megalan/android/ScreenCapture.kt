@@ -40,6 +40,7 @@ class ScreenCapture(
     resultCode: Int,
     data: Intent,
     private val onJpeg: (ByteArray) -> Unit,
+    private val onAudio: ((ByteArray) -> Unit)? = null,
     private val onStopped: () -> Unit
 ) {
     private val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -47,11 +48,12 @@ class ScreenCapture(
     private val thread = HandlerThread("MegaLAN-ScreenCapture").apply { start() }
     private val handler = Handler(thread.looper)
     private val stopped = AtomicBoolean(false)
-    private val metrics = DisplayMetrics().also { context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
-    private val scale = minOf(1f, 1920f / maxOf(metrics.widthPixels, metrics.heightPixels))     // captured large; each picture is scaled to the chosen quality
-    private val width = (metrics.widthPixels * scale).toInt().coerceAtLeast(2).let { it - it % 2 }
-    private val height = (metrics.heightPixels * scale).toInt().coerceAtLeast(2).let { it - it % 2 }
-    private val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+    private fun realMetrics() = DisplayMetrics().also { context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(it) }
+    private var metrics = realMetrics()
+    private fun scaled(v: Int) = (v * minOf(1f, 1920f / maxOf(metrics.widthPixels, metrics.heightPixels))).toInt().coerceAtLeast(2).let { it - it % 2 }     // captured large; each picture is scaled to the chosen quality
+    @Volatile private var width = scaled(metrics.widthPixels)
+    @Volatile private var height = scaled(metrics.heightPixels)
+    private var reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
     private var display: VirtualDisplay? = null
     private var lastFrame = 0L
     /** 0 = the network keeps up; 1 and 2 = the connection is behind, so pictures get smaller and rarer until it recovers. */
@@ -69,7 +71,54 @@ class ScreenCapture(
         projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() { stop(false) }
         }, handler)
+        listen(reader)
+        display = projection.createVirtualDisplay("MegaLAN screen share", width, height, metrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, handler)
+        startAudio()
+    }
+
+    /** The phone was turned: the picture follows the new shape, so the viewer sees the screen the way it looks now. */
+    private fun followRotation() {
+        val now = realMetrics()
+        if (now.widthPixels == metrics.widthPixels && now.heightPixels == metrics.heightPixels) return
+        metrics = now; width = scaled(now.widthPixels); height = scaled(now.heightPixels)
+        val old = reader
+        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        listen(reader)
+        display?.resize(width, height, now.densityDpi); display?.surface = reader.surface
+        runCatching { old.setOnImageAvailableListener(null, null); old.close() }
+    }
+
+    private var audioThread: Thread? = null
+    /** The sound the phone is playing (not the microphone): 16 kHz mono, in pieces of 100 ms. Needs the microphone permission, otherwise the share has no sound. */
+    private fun startAudio() {
+        val sink = onAudio ?: return
+        if (android.os.Build.VERSION.SDK_INT < 29 || context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        audioThread = Thread({
+            var record: android.media.AudioRecord? = null
+            try {
+                val config = android.media.AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(android.media.AudioAttributes.USAGE_MEDIA).addMatchingUsage(android.media.AudioAttributes.USAGE_GAME).addMatchingUsage(android.media.AudioAttributes.USAGE_UNKNOWN).build()
+                record = android.media.AudioRecord.Builder()
+                    .setAudioFormat(android.media.AudioFormat.Builder().setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setSampleRate(16000).setChannelMask(android.media.AudioFormat.CHANNEL_IN_MONO).build())
+                    .setAudioPlaybackCaptureConfig(config).setBufferSizeInBytes(16000).build()
+                record.startRecording()
+                val piece = ByteArray(3200)
+                while (!stopped.get()) {
+                    var got = 0
+                    while (got < piece.size && !stopped.get()) { val n = record.read(piece, got, piece.size - got); if (n <= 0) break; got += n }
+                    if (got == piece.size) sink(piece.copyOf())
+                    else if (got <= 0) Thread.sleep(50)
+                }
+            } catch (_: Exception) { } finally { runCatching { record?.stop(); record?.release() } }
+        }, "MegaLAN-ScreenSound").also { it.isDaemon = true; it.start() }
+    }
+
+    private fun listen(reader: ImageReader) {
         reader.setOnImageAvailableListener({ source ->
+            if (reader !== this.reader) { source.acquireLatestImage()?.close(); return@setOnImageAvailableListener }
+            runCatching { followRotation() }
+            if (reader !== this.reader) { source.acquireLatestImage()?.close(); return@setOnImageAvailableListener }
             val now = System.currentTimeMillis()
             val mode = ShareQuality.mode.value
             val gap = (mode.intervalMs * (1 + 0.8 * level)).toLong()
@@ -100,8 +149,6 @@ class ScreenCapture(
                 bitmap.recycle()
             } catch (_: Exception) { } finally { image.close() }
         }, handler)
-        display = projection.createVirtualDisplay("MegaLAN screen share", width, height, metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, handler)
     }
 
     fun stop(notifyProjection: Boolean = true) {

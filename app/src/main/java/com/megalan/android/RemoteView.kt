@@ -90,14 +90,10 @@ fun RemoteScreen() {
     BackHandler(onBack = close)
     ImmersiveMode()
     DisposableEffect(Unit) {
-        val activity = context as? android.app.Activity
-        activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         view.keepScreenOn = true
-        onDispose {
-            view.keepScreenOn = false
-            activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
+        onDispose { view.keepScreenOn = false }
     }
+    FollowOrientation(frame)
 
     Row(Modifier.fillMaxSize().background(Color.Black)) {
         // Mode rail: icons only, so the picture gets the width

@@ -60,10 +60,13 @@ fun ShareScreenButton(peer: String) {
         val data = r.data
         if (r.resultCode == android.app.Activity.RESULT_OK && data != null) calls()?.startShare(peer, r.resultCode, data)
     }
+    fun ask() = consent.launch(context.getSystemService(android.media.projection.MediaProjectionManager::class.java).createScreenCaptureIntent())
+    // the microphone permission is what lets the share carry the phone's sound: ask once, share either way
+    val sound = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ask() }
     IconAction(Ic.monitor, "Share my screen", Pc.muted) {
         if (!reachable(context, peer)) return@IconAction
-        val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
-        consent.launch(manager.createScreenCaptureIntent())
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) ask()
+        else sound.launch(android.Manifest.permission.RECORD_AUDIO)
     }
 }
 
@@ -149,11 +152,7 @@ internal fun CallControl(icon: Int, label: String, bg: Color, tint: Color = Pc.t
 private fun ScreenViewer(s: CallState) {
     val frame by CallBus.remoteScreen.collectAsState()
     val context = LocalContext.current
-    DisposableEffect(Unit) {            // a computer screen is wide: show it sideways, and put the phone back afterwards
-        val activity = context as? android.app.Activity
-        activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    }
+    FollowOrientation(frame)            // the viewer turns the way the shared screen is shaped, and goes back afterwards
     ImmersiveMode()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         val f = frame
@@ -167,4 +166,16 @@ private fun ScreenViewer(s: CallState) {
             MiniAction("Close", Pc.danger) { calls()?.hangup() }
         }
     }
+}
+
+
+/** Turns the phone the same way as the picture it is showing: wide screens sideways, tall screens upright. */
+@Composable
+fun FollowOrientation(frame: android.graphics.Bitmap?) {
+    val activity = LocalContext.current as? android.app.Activity
+    val landscape = frame?.let { it.width >= it.height } ?: true
+    LaunchedEffect(landscape) {
+        activity?.requestedOrientation = if (landscape) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    }
+    DisposableEffect(Unit) { onDispose { activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } }
 }

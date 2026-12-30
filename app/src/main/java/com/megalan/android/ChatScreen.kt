@@ -133,7 +133,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
                     if (!self && gid == null) {
                         MenuItem(Ic.info, "Profile") { profile = true; more = false }
                         MenuItem(Ic.shield, "Safety number") { safety = true; more = false }
-                        MenuItem(Ic.monitor, "Remote control a PC") { if (reachable(context, contact.id)) LanService.node?.remote?.open(contact.id); more = false }
+                        if (Platforms.of(contact.id) != "android") MenuItem(Ic.monitor, "Remote control a PC") { if (reachable(context, contact.id)) LanService.node?.remote?.open(contact.id); more = false }
                         MenuItem(Ic.trash, "Remove contact", Pc.danger) { removeAsk = true; more = false }
                         MenuItem(Ic.ban, "Block", Pc.danger) { LanService.node?.block(contact.id); more = false; back() }
                     }

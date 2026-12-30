@@ -34,6 +34,7 @@ val SCHEMAS: Map<String, Map<String, F>> = mapOf(
     "FT_EXISTS_REPLY" to mapOf("tid" to F(Kind.STR, 32, true), "exists" to F(Kind.BOOL, null, true), "replaceable" to F(Kind.BOOL, null, true)),
     "FT_RETRACT" to mapOf("tid" to F(Kind.STR, 32, true)),
     "CALL_INVITE" to mapOf("cid" to F(Kind.STR, 32, true), "video" to F(Kind.BOOL, null, true), "port" to F(Kind.INT, null, true), "mode" to F(Kind.STR, 8, false)),
+    "CALL_SCREEN_AUDIO" to mapOf("cid" to F(Kind.STR, 32, true), "seq" to F(Kind.INT, null, true), "pcm" to F(Kind.BYTES, 4096, true)),
     "CALL_SCREEN" to mapOf("cid" to F(Kind.STR, 32, true), "jpeg" to F(Kind.BYTES, 900000, true)),
     "CALL_RINGING" to mapOf("cid" to F(Kind.STR, 32, true)),
     "CALL_ACCEPT" to mapOf("cid" to F(Kind.STR, 32, true), "port" to F(Kind.INT, null, true)),
