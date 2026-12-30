@@ -86,6 +86,8 @@ val SCHEMAS: Map<String, Map<String, F>> = mapOf(
     "GROUP_OP" to mapOf("op" to F(Kind.BYTES, 16384, true)),
     "GROUP_HAVE" to mapOf("gid" to F(Kind.STR, 32, true), "seq" to F(Kind.INT, null, true)),
     "RELAY_PRESENCE" to mapOf("src" to F(Kind.STR, 32, true), "name" to F(Kind.STR, 64, true), "pub" to F(Kind.BYTES, 32, true), "xpub" to F(Kind.BYTES, 32, true), "ts" to F(Kind.INT, null, true), "hops" to F(Kind.INT, null, true), "sig" to F(Kind.BYTES, 64, true)),
+    "RELAY_MSG" to mapOf("src" to F(Kind.STR, 32, true), "dst" to F(Kind.STR, 32, true), "mid" to F(Kind.STR, 32, true), "hops" to F(Kind.INT, null, true), "eph" to F(Kind.BYTES, 32, true), "ct" to F(Kind.BYTES, 20100, true), "sig" to F(Kind.BYTES, 64, true)),
+    "RELAY_ACK" to mapOf("src" to F(Kind.STR, 32, true), "dst" to F(Kind.STR, 32, true), "mid" to F(Kind.STR, 32, true), "hops" to F(Kind.INT, null, true), "sig" to F(Kind.BYTES, 64, true)),
     "GROUP_BACKFILL" to mapOf("gid" to F(Kind.STR, 32, true), "from" to F(Kind.STR, 32, true), "mid" to F(Kind.STR, 32, true), "text" to F(Kind.STR, 20000, true), "ts" to F(Kind.INT, null, true)),
     "GROUP_MSG" to mapOf("gid" to F(Kind.STR, 32, true), "mid" to F(Kind.STR, 32, true), "text" to F(Kind.STR, 20000, true), "reply_to" to F(Kind.STR, 80, false), "fwd" to F(Kind.BOOL, null, false)),
     "ERROR" to mapOf("code" to F(Kind.STR, 32, true), "detail" to F(Kind.STR, 200, false)),

@@ -346,7 +346,7 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
             Toggle("settings", "ring_forever", "Calls ring until answered", detail = "Calls keep ringing until answered or cancelled. Off: stops after about 45 seconds")
         } }
         item { SettingsCard("Network mode", Ic.globe) {
-            Toggle("settings", "network_relay", "Network mode", default = false, detail = "Reach contacts through other people's devices, up to 8 away. For now this shows who is reachable (\u201cReachable via \u2026\u201d on Contacts). Sending messages this way comes in the next update.")
+            Toggle("settings", "network_relay", "Network mode", default = false, detail = "Reach contacts through other people's devices, up to 8 away. Contacts you can only reach through others show \u201cReachable via \u2026\u201d, and private text messages to them go through those devices, end-to-end encrypted. Files, calls and group messages still need a direct link.")
         } }
         item { ShareCard() }
         item { ReliabilityCard() }

@@ -100,7 +100,8 @@ class Node(private val identity: Identity, private val name: String, private val
         { calls.active || Remote.state.value.peer != null },
         { prefs().getString("status", null) == "DO_NOT_DISTURB" }, { name })
 
-    internal val relay = Relay(identity, { name }, store, { channels }, { prefs().getBoolean("network_relay", false) })
+    internal val relay = Relay(identity, { name }, store, { channels }, { prefs().getBoolean("network_relay", false) },
+        { src, mid, text -> if (store.receive(src, mid, text, null, false)) notify(store.contact(src)?.name ?: src.take(8), text.take(200), src) })
 
     fun start() {
         val tcp = runCatching { ServerSocket(DEFAULT_TCP_PORT) }.getOrElse { ServerSocket(0) }
@@ -325,7 +326,14 @@ class Node(private val identity: Identity, private val name: String, private val
     private fun flush(id: String) {
         synchronized(flushLocks.getOrPut(id) { Any() }) {
             if (store.contact(id)?.state == "BLOCKED" || !store.hasWork(id)) return
-            val ch = channels[id] ?: run { reconnect(id); return }
+            val ch = channels[id] ?: run {
+                reconnect(id)
+                if (store.contact(id)?.state == "ACCEPTED") for (m in store.pending(id)) {      // no direct link: try through other people's devices (Network mode)
+                    if (m.replyTo != null || m.forwarded || !relay.sendText(id, m.id, m.body)) break
+                    store.markSent(m.id)
+                }
+                return
+            }
             runCatching {
                 for (op in store.ops(id)) {
                     ch.send(op.kind, op.body)
@@ -532,6 +540,8 @@ class Node(private val identity: Identity, private val name: String, private val
                     store.groups.history(gid, have).forEach { ch.post("GROUP_OP", mapOf("op" to it)) }
             }
             "RELAY_PRESENCE" -> relay.onPresence(id, body)
+            "RELAY_MSG" -> relay.onMessage(id, body)
+            "RELAY_ACK" -> relay.onAck(id, body)
             "GROUP_MSG" -> onGroupMessage(ch, body)
             "GROUP_BACKFILL" -> {      // earlier messages: only from the person who invited me, and only while I am in the group
                 val gid = body["gid"] as String
