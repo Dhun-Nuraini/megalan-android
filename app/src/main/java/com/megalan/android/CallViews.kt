@@ -100,6 +100,19 @@ fun CallScreen(s: CallState) {
                 else -> s.reason.ifBlank { "Call ended" }
             }
             Text(status, color = Pc.muted, fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            if (s.phase == CallPhase.CONNECTED && s.screen && s.sharing) {
+                Spacer(Modifier.height(18.dp))
+                val chosen by ShareQuality.mode.collectAsState()
+                Text("Picture quality", color = Pc.muted, fontSize = 12.sp)
+                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ShareMode.values().forEach { m ->
+                        val on = m == chosen
+                        Text(m.label, Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Pc.accentSolid else Pc.raised).clickable { ShareQuality.set(context, m) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            color = if (on) Color.White else Pc.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Text(chosen.hint, color = Pc.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
             if (s.phase == CallPhase.CONNECTED && s.remoteMuted) Row(verticalAlignment = Alignment.CenterVertically) { Ico(Ic.micOff, Pc.muted, 16.dp); Text(" They are muted", color = Pc.muted, fontSize = 13.sp) }
             if (s.phase == CallPhase.CONNECTED && s.lossPercent > 5) Row(verticalAlignment = Alignment.CenterVertically) { Ico(Ic.alert, Pc.warn, 16.dp); Text(" Poor connection", color = Pc.warn, fontSize = 13.sp) }
         }
