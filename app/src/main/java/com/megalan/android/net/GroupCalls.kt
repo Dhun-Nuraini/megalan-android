@@ -127,6 +127,7 @@ class GroupCalls internal constructor(
     private class Session(val mid: String, val title: String, val gid: String, val host: String, val iAmHost: Boolean, val log: MeetingLog) {
         val links = ConcurrentHashMap<String, Link>()
         val mixer = GroupMixer()
+        val levels = ConcurrentHashMap<Int, Pair<Double, Long>>()      // host: how loudly each speaker has been talking lately
         val jobs = ArrayList<Job>()
         val workers = ArrayList<Thread>()
         val roster = ConcurrentHashMap<String, GroupPerson>()    // what the host last told us (when we are not the host)
@@ -315,7 +316,7 @@ class GroupCalls internal constructor(
 
     private fun dropLink(s: Session, peer: String) {
         val link = s.links.remove(peer) ?: return
-        s.mixer.drop(link.slot)
+        s.mixer.drop(link.slot); s.levels.remove(link.slot)
         closeLink(link)
         broadcastRoster(s)
         publish(s)
@@ -401,7 +402,7 @@ class GroupCalls internal constructor(
                 val ts = ByteBuffer.wrap(payload, 0, 4).int.toLong() and 0xFFFFFFFFL
                 val pcm = payload.copyOfRange(5, payload.size)
                 s.mixer.push(l.slot, ts, pcm)
-                forward(s, l.slot, ts, pcm, l.peer)
+                if (worthForwarding(s, l.slot, pcm)) forward(s, l.slot, ts, pcm, l.peer)
             }
             Media.MAUDIO -> if (!s.iAmHost && l.live && payload.size == 7 + Media.FRAME_BYTES && payload[6] == 0.toByte()) {
                 val b = ByteBuffer.wrap(payload)
@@ -423,6 +424,22 @@ class GroupCalls internal constructor(
         startAudio(s)
         s.hostCh?.post("MEET_SELF", mapOf("mid" to s.mid, "muted" to s.muted, "cam" to false, "hand" to false))
         publish(s)
+    }
+
+    /**
+     * In a big call everybody hears at most the three loudest speakers at any moment, so each listener receives a few streams however large
+     * the group is (the same rule the PC host uses). In a small call (up to four people) everyone is forwarded.
+     */
+    private fun worthForwarding(s: Session, slot: Int, pcm: ByteArray): Boolean {
+        val now = System.currentTimeMillis()
+        var sum = 0.0
+        for (i in 0 until pcm.size / 2) { val v = ((pcm[2 * i].toInt() and 0xFF) or (pcm[2 * i + 1].toInt() shl 8)).toShort().toDouble(); sum += v * v }
+        val level = Math.sqrt(sum / (pcm.size / 2)) / 32768.0
+        val old = s.levels[slot]?.first ?: level
+        s.levels[slot] = (0.6 * old + 0.4 * level) to now
+        if (1 + s.links.values.count { it.live } <= 4) return true
+        val top = s.levels.entries.filter { now - it.value.second < 1_500 }.sortedByDescending { it.value.first }.take(3).map { it.key }
+        return slot in top
     }
 
     /** Sends one speaker's frame to everyone except where it came from. */
@@ -457,7 +474,7 @@ class GroupCalls internal constructor(
                     }
                     if (!s.muted) {
                         val ts = s.audioTs
-                        if (s.iAmHost) forward(s, 0, ts, frame.copyOf(), null)
+                        if (s.iAmHost) { if (worthForwarding(s, 0, frame)) forward(s, 0, ts, frame.copyOf(), null) }
                         else s.links[s.host]?.takeIf { it.live }?.udp(Media.AUDIO, Media.audio(ts, frame))
                     }
                     s.audioTs += Media.FRAME_SAMPLES
