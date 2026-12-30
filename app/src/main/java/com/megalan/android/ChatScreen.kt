@@ -160,7 +160,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
             }
             LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 itemsIndexed(timeline, key = { _, (_, x) -> if (x is Message) "m" + x.id else "t" + (x as Transfer).id }) { index, (_, item) ->
-                    if (item is Transfer) { Box(Modifier.padding(vertical = 2.dp)) { if (item.voice) VoiceCard(item) else TransferCard(item) }; return@itemsIndexed }
+                    if (item is Transfer) { Box(Modifier.padding(vertical = 2.dp)) { if (item.voice) VoiceCard(item) else TransferCard(item, contact.name) }; return@itemsIndexed }
                     val m = item as Message
                     val older = timeline.getOrNull(index + 1)?.second as? Message
                     val head = older == null || senderOf(older) != senderOf(m) || m.time - older.time > 5 * 60_000

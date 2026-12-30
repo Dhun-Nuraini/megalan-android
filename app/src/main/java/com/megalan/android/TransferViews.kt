@@ -109,11 +109,12 @@ fun UploadStatus(list: List<Transfer>) {
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TransferCard(t: Transfer) {
+fun TransferCard(t: Transfer, chatName: String = "") {
     val context = LocalContext.current
     val progress by TransferProgress.all.collectAsState()
     var renaming by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
     val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) { transfers()?.remove(t.id); transfers()?.send(t.chat, listOf(it), false) }
     }
@@ -171,6 +172,7 @@ fun TransferCard(t: Transfer) {
                     DropdownMenuItem({ Text(label, color = if (danger) Pc.danger else Pc.text) }, { menu = false; run() }, leadingIcon = { Ico(icon, if (danger) Pc.danger else Pc.muted, 20.dp) })
                 if (fileUri != null || (t.kind != "FILE" && t.state == "COMPLETED")) item(if (t.kind == "FILE") "Open" else "Open Downloads", Ic.folder) { openIt() }
                 if (fileUri != null) item("Share", Ic.forward) { shareIt() }
+                item("Details", Ic.info) { details = true }
                 item("Copy name", Ic.copy) { (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("file", t.name)) }
                 if (t.out && !t.finished) item("Rename", Ic.pencil) { renaming = t.name }
                 if (t.out && (t.state == "SENDING" || t.state == "QUEUED")) item("Pause", Ic.pause) { transfers()?.pause(t.id) }
@@ -181,6 +183,24 @@ fun TransferCard(t: Transfer) {
                 if (t.finished) item("Remove", Ic.trash, true) { transfers()?.remove(t.id) }
             }
         }
+    }
+    if (details) {
+        val kind = if (t.kind == "FILE") (context.contentResolver.getType(fileUri ?: Uri.EMPTY) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.', "").lowercase()) ?: "File") else "Folder"
+        val rows = buildList {
+            add("Name" to t.name)
+            add("Type" to kind)
+            add("Size" to size(t.size))
+            if (t.kind != "FILE") add("Contains" to "${t.files} files, ${t.dirs} folders")
+            add("Direction" to if (t.out) "Sent" else "Received")
+            add((if (t.out) "To" else "From") to chatName.ifBlank { t.peer.take(8) })
+            if (t.chat.startsWith("g:")) add("Chat" to "Group")
+            add("Date" to android.text.format.DateFormat.format("d MMM yyyy, HH:mm", t.time).toString())
+            add("Status" to t.state.lowercase().replaceFirstChar { it.uppercase() } + (if (t.error.isNotBlank()) " · ${t.error}" else ""))
+            if (!t.out && t.state == "COMPLETED") add("Saved in" to "Downloads/MegaLAN/" + com.megalan.android.core.Manifest.sanitize(chatName.ifBlank { t.peer.take(8) }))
+        }
+        AlertDialog(onDismissRequest = { details = false }, containerColor = Pc.panel, title = { Text("Details", color = Pc.text) },
+            text = { Column { rows.forEach { (k, v) -> Column(Modifier.padding(bottom = 8.dp)) { Text(k, color = Pc.muted, fontSize = 12.sp); Text(v, color = Pc.text, fontSize = 14.sp) } } } },
+            confirmButton = { TextButton({ details = false }) { Text("Close", color = Pc.accent) } })
     }
     renaming?.let { value ->
         AlertDialog(
