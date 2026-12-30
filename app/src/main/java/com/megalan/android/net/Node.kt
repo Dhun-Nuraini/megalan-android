@@ -266,7 +266,7 @@ class Node(private val identity: Identity, private val name: String, private val
                 targets.forEach { flush(it) }
                 // The invitation also lands in their private chat with us, so it is easy to find.
                 val gname = store.groups.nameOf(gid, "")
-                if (history != 0) {         // the admin chose to share earlier messages: the last N (-1 = up to 1000), oldest first
+                if (history != 0 && store.groups.state(gid)?.role(myId) in listOf("OWNER", "ADMIN")) {         // only the owner and admins may share earlier messages; the admin chose to share earlier messages: the last N (-1 = up to 1000), oldest first
                     val older = store.messages("g:$gid").filter { it.body.isNotBlank() }.take(if (history < 0) 1000 else minOf(history, 1000)).reversed()
                     for (m in older) {
                         val author = if (m.mine) myId else m.id.substringBefore(':')
@@ -559,7 +559,7 @@ class Node(private val identity: Identity, private val name: String, private val
             "GROUP_MSG" -> onGroupMessage(ch, body)
             "GROUP_BACKFILL" -> {      // earlier messages: only from the person who invited me, and only while I am in the group
                 val gid = body["gid"] as String
-                if (store.groups.inviter(gid) == id && store.groups.state(gid)?.members?.containsKey(myId) == true)
+                if (store.groups.inviter(gid) == id && store.groups.state(gid)?.members?.containsKey(myId) == true && store.groups.state(gid)?.role(id) in listOf("OWNER", "ADMIN"))
                     store.receiveBackfill(gid, body["from"] as String, body["mid"] as String, body["text"] as String, body["ts"] as Long)
             }
             "MSG_SEEN" -> store.groupSeen(id, body["gid"] as String, body["mids"] as List<*>)

@@ -4,6 +4,7 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -127,20 +128,26 @@ private fun conversations(store: Store, contacts: List<Contact>, myName: String)
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun ConvRow(c: Conv, online: Boolean, longClick: (() -> Unit)? = null, click: () -> Unit) {
-    CardBox(onClick = click, onLongClick = longClick) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (c.group) GroupAvatar(c.icon, 44.dp)
-            else Avatar(c.title, c.id, 44.dp, online = if (c.self) null else online, self = c.self)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                OneLine(c.title, Pc.text, 15, FontWeight.SemiBold)
-                OneLine(c.preview.ifBlank { if (online) "Online" else "No messages yet" }, if (c.unread > 0) Pc.text else Pc.muted, 13)
+    val unread = c.unread > 0
+    Column {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = click, onLongClick = longClick).padding(horizontal = 4.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (c.group) GroupAvatar(c.icon, 52.dp)
+            else Avatar(c.title, c.id, 52.dp, online = if (c.self) null else online, self = c.self)
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OneLine(c.title, Pc.text, 16, if (unread) FontWeight.Bold else FontWeight.SemiBold, Modifier.weight(1f, fill = false))
+                    if (c.group) Ico(Ic.users, Pc.muted, 14.dp, Modifier.padding(start = 6.dp))
+                }
+                OneLine(c.preview.ifBlank { if (online) "Online" else "No messages yet" }, if (unread) Pc.text else Pc.muted, 14, if (unread) FontWeight.Medium else FontWeight.Normal)
             }
             Column(horizontalAlignment = Alignment.End) {
-                if (c.time > 0) Text(stamp(androidx.compose.ui.platform.LocalContext.current, c.time), color = if (c.unread > 0) Pc.accent else Pc.muted, fontSize = 11.sp)
-                if (c.unread > 0) { Spacer(Modifier.height(4.dp)); CountBadge(c.unread) }
+                if (c.time > 0) Text(stamp(androidx.compose.ui.platform.LocalContext.current, c.time), color = if (unread) Pc.accent else Pc.muted, fontSize = 12.sp, fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal)
+                if (unread) { Spacer(Modifier.height(6.dp)); CountBadge(c.unread) }
             }
         }
+        HorizontalDivider(Modifier.padding(start = 70.dp), color = Pc.border.copy(alpha = 0.5f))
     }
 }
 
@@ -171,10 +178,10 @@ private fun ChatsPage(store: Store, version: Int, contacts: List<Contact>, name:
     } }
     folderFor?.let { c -> ChatFolderDialog(c.id, c.title) { folderFor = null } }
     Column(Modifier.fillMaxSize()) {
-        PageTitle("Chats", "Private conversations and groups") {
+        PageTitle("Chats", convs.count { !it.self }.let { n -> val u = convs.sumOf { it.unread }; if (u > 0) "$u unread \u00b7 $n conversations" else "$n conversations" }) {
             IconAction(Ic.users, "New group", Pc.accent) { newGroup = true }
         }
-        PcField(search, { search = it }, "Search all chats")
+        SearchPill(search, { search = it }, "Search all chats")
         FolderBar(filter) { filter = it }
         Spacer(Modifier.height(4.dp))
         if (search.isNotBlank()) {
@@ -192,11 +199,11 @@ private fun ChatsPage(store: Store, version: Int, contacts: List<Contact>, name:
             }
             return@Column
         }
-        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             // Self chat is pinned first, as in the Windows app.
             if (self != null && filter == FILTER_ALL) item { ConvRow(self, false) { open(SELF) } }
             items(if (filter == FILTER_ALL) invites else emptyList(), key = { "i" + it.id }) { g ->
-                CardBox { Column(Modifier.padding(14.dp)) {
+                CardBox(Modifier.padding(vertical = 6.dp)) { Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Ico(Ic.userPlus, Pc.accent, 22.dp)
                         Column(Modifier.padding(start = 12.dp)) { Text(g.group.name, color = Pc.text, fontWeight = FontWeight.SemiBold); Text("Group invitation", color = Pc.muted, fontSize = 13.sp) }
@@ -235,62 +242,74 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
     var profileOf by remember { mutableStateOf<Contact?>(null) }
     profileOf?.let { c -> ProfileDialog(c, peers[c.id] != null, { open(c.id) }) { profileOf = null } }
     removing?.let { c -> RemoveContactDialog(c.name.ifBlank { c.id.take(8) }, { removing = null }) { LanService.node?.removeContact(c.id); removing = null } }
+    var more by remember { mutableStateOf<String?>(null) }
+    var manual by rememberSaveable { mutableStateOf(false) }
+    val online = known.count { peers[it.id] != null }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { PageTitle("Contacts", "People on your local network") }
+        item { PageTitle("Contacts", "${contacts.count { it.state == "ACCEPTED" }} contacts \u00b7 $online online") }
         item {
             val address by LanState.address.collectAsState()
             val context = LocalContext.current
             if (address.isNotBlank()) CardBox(onClick = { runCatching {
                 context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("MegaLAN address", address.substringBefore(" ")))
                 android.widget.Toast.makeText(context, "Address copied", android.widget.Toast.LENGTH_SHORT).show() } }) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Ico(Ic.globe, Pc.accent, 22.dp)
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconChip(Ic.wifi)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text("Your address", color = Pc.muted, fontSize = 12.sp)
-                        Text(address, color = Pc.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(address, color = Pc.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
-                    Text("Tap to copy", color = Pc.muted, fontSize = 12.sp)
+                    Ico(Ic.copy, Pc.muted, 20.dp)
                 }
             }
         }
-        item { PcField(search, { search = it }, "Search contacts") }
-        if (requests.isNotEmpty()) item { SectionTitle("Requests") }
+        item { SearchPill(search, { search = it }, "Search contacts") }
+        if (requests.isNotEmpty()) item { CountHeader("Requests", requests.size) }
         items(requests, key = { "q" + it.id }) { c ->
-            CardBox { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            val shape = RoundedCornerShape(14.dp)
+            Row(Modifier.fillMaxWidth().clip(shape).background(Pc.accentBg).border(1.dp, Pc.accent.copy(alpha = 0.5f), shape).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(c.name, c.id)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { OneLine(c.name, Pc.text, 15, FontWeight.SemiBold); Text("Wants to connect", color = Pc.muted, fontSize = 13.sp) }
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { OneLine(c.name, Pc.text, 15, FontWeight.SemiBold); Text("Wants to connect", color = Pc.accent, fontSize = 13.sp) }
                 IconAction(Ic.check, "Accept", Pc.ok) { LanService.node?.respond(c.id, true) }
                 IconAction(Ic.x, "Decline", Pc.danger) { LanService.node?.respond(c.id, false) }
-            } }
+            }
         }
-        item { SectionTitle("People") }
+        item { CountHeader("People", known.size) }
         if (known.isEmpty() && q.isNotEmpty()) item { Note("No matches", "No contact or nearby device matches \u201c${search.trim()}\u201d.", Ic.users) }
         else if (known.isEmpty()) item { Note("No contacts yet", "Devices on your Wi-Fi appear under Nearby. Tap Add to send a request.", Ic.users) }
-        items(known, key = { "p" + it.id }) { c ->
+        items(known.sortedWith(compareByDescending<Contact> { peers[it.id] != null }.thenBy { it.name.lowercase() }), key = { "p" + it.id }) { c ->
             val on = peers[c.id] != null
             val kinds by Platforms.map.collectAsState()
-            CardBox(onClick = { open(c.id) }) { Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(c.name, c.id, 44.dp, online = on)
+            val via = RelayState.reach.collectAsState().value[c.id]
+            CardBox(onClick = { open(c.id) }) { Row(Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Avatar(c.name, c.id, 48.dp, online = on)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    OneLine(c.name.ifBlank { c.id.take(8) }, Pc.text, 15, FontWeight.SemiBold)
-                    val line = listOf(if (kinds[c.id] != null) Platforms.label(c.id) else null, c.status.lowercase().replace('_', ' '), c.statusMessage).filter { !it.isNullOrBlank() }.joinToString(" · ")
-                    val via = RelayState.reach.collectAsState().value[c.id]
-                    val relayed = if (!on && via != null) "Reachable via ${via.viaName}" + if (via.hops > 1) " \u00b7 ${via.hops} hops" else "" else null
-                    OneLine(relayed ?: line.ifBlank { if (on) "Online" else "Offline" }, if (on) Pc.ok else Pc.muted, 13)
+                    OneLine(c.name.ifBlank { c.id.take(8) }, Pc.text, 16, FontWeight.SemiBold)
+                    val line = listOf(c.status.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }.takeIf { on }, c.statusMessage).filter { !it.isNullOrBlank() }.joinToString(" \u00b7 ")
+                    if (!on && via != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Ico(Ic.swap, Pc.accent, 13.dp); Spacer(Modifier.width(4.dp))
+                        OneLine("Reachable via ${via.viaName}" + if (via.hops > 1) " \u00b7 ${via.hops} hops" else "", Pc.accent, 13)
+                    } else OneLine(line.ifBlank { if (on) "Online" else "Offline" }, if (on) Pc.ok else Pc.muted, 13)
+                    if (kinds[c.id] != null) OneLine(Platforms.label(c.id), Pc.muted, 11)
                 }
                 CallButtons(c.id)
-                IconAction(Ic.info, "Profile", Pc.muted) { profileOf = c }
-                IconAction(Ic.trash, "Remove contact", Pc.muted) { removing = c }
+                Box {
+                    IconAction(Ic.more, "More", Pc.muted) { more = c.id }
+                    DropdownMenu(expanded = more == c.id, onDismissRequest = { more = null }) {
+                        DropdownMenuItem(text = { Text("Profile") }, leadingIcon = { Ico(Ic.user, Pc.muted, 18.dp) }, onClick = { more = null; profileOf = c })
+                        DropdownMenuItem(text = { Text("Remove contact", color = Pc.danger) }, leadingIcon = { Ico(Ic.trash, Pc.danger, 18.dp) }, onClick = { more = null; removing = c })
+                    }
+                }
             } }
         }
-        if (waiting.isNotEmpty()) item { SectionTitle("Waiting for reply") }
+        if (waiting.isNotEmpty()) item { CountHeader("Waiting for reply", waiting.size) }
         items(waiting, key = { "w" + it.id }) { c ->
             CardBox { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(c.name, c.id); Text(c.name, Modifier.weight(1f).padding(horizontal = 12.dp), color = Pc.text); Pill("Pending", Pc.warn, Color(0xFF2B2110))
             } }
         }
-        item { SectionTitle("Nearby") }
-        if (nearby.isEmpty()) item { Note("Looking for devices", "Other MegaLAN devices on this network will appear here.", Ic.globe) }
+        item { CountHeader("Nearby", nearby.size) }
+        if (nearby.isEmpty()) item { Note("Looking for devices", "Other MegaLAN devices on this network will appear here.", Ic.wifi) }
         items(nearby, key = { "n" + it.id }) { p ->
             CardBox { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(p.name, p.id, online = true)
@@ -299,7 +318,7 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
             } }
         }
         val blocked = contacts.filter { it.state == "BLOCKED" }
-        if (blocked.isNotEmpty()) item { SectionTitle("Blocked") }
+        if (blocked.isNotEmpty()) item { CountHeader("Blocked", blocked.size) }
         items(blocked, key = { "b" + it.id }) { c ->
             CardBox { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(c.name, c.id); Text(c.name, Modifier.weight(1f).padding(horizontal = 12.dp), color = Pc.muted)
@@ -307,11 +326,16 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
                 IconAction(Ic.trash, "Remove contact", Pc.muted) { removing = c }
             } }
         }
-        item { SectionTitle("Connect by IP address") }
         item {
             CardBox { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                PcField(address, { address = it }, "IPv4 address, e.g. 192.168.1.20")
-                PrimaryButton("Connect", Ic.globe, Modifier.fillMaxWidth(), address.isNotBlank()) { LanService.node?.connect(address.trim()) }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { manual = !manual }, verticalAlignment = Alignment.CenterVertically) {
+                    IconChip(Ic.globe); Text("Connect by IP address", Modifier.weight(1f).padding(start = 12.dp), color = Pc.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Ico(if (manual) Ic.chevronDown else Ic.chevronRight, Pc.muted, 20.dp)
+                }
+                if (manual) {
+                    PcField(address, { address = it }, "IPv4 address, e.g. 192.168.1.20")
+                    PrimaryButton("Connect", Ic.globe, Modifier.fillMaxWidth(), address.isNotBlank()) { LanService.node?.connect(address.trim()) }
+                }
             } }
         }
     }
@@ -329,30 +353,43 @@ fun PcField(value: String, change: (String) -> Unit, hint: String, modifier: Mod
 @Composable
 private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf(savedName) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { PageTitle("Settings", "Your identity and connection") }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
+    val statusText = (prefs.getString("status", null) ?: "AVAILABLE").lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { PageTitle("Settings", "Make MegaLAN yours") }
         item {
-            CardBox { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) { Avatar(name, size = 48.dp); Text("Profile", Modifier.padding(start = 12.dp), color = Pc.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
-                PcField(name, { name = it.take(64) }, "Display name")
-                PrimaryButton("Save and restart", Ic.refresh, Modifier.fillMaxWidth(), name.isNotBlank()) { rename(name) }
-                ProfileEditor()
-            } }
+            HeroCard {
+                Avatar(savedName, savedName, 76.dp)
+                Text(savedName, Modifier.padding(top = 12.dp), color = Pc.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatPill(Ic.user, statusText); StatPill(Ic.lock, "Encrypted")
+                }
+                SoftButton(if (editing) "Close" else "Edit profile", if (editing) Ic.x else Ic.pencil, Modifier.padding(top = 14.dp)) { editing = !editing }
+                if (editing) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PcField(name, { name = it.take(64) }, "Display name")
+                    PrimaryButton("Save and restart", Ic.refresh, Modifier.fillMaxWidth(), name.isNotBlank()) { rename(name) }
+                    ProfileEditor()
+                }
+            }
         }
+        item { CountHeader("General") }
         item { SettingsCard("Notifications", Ic.bell) {
             Toggle("settings", "notify_messages", "Message notifications")
             Toggle("settings", "notify_preview", "Show message previews")
             Toggle("settings", "do_not_disturb", "Do not disturb", default = false, detail = "Mutes message notifications")
             Toggle("settings", "ring_forever", "Calls ring until answered", detail = "Calls keep ringing until answered or cancelled. Off: stops after about 45 seconds")
         } }
-        item { SettingsCard("Extended reach", Ic.globe) {
-            Toggle("settings", "network_relay", "Extended reach", default = false, detail = "Reach contacts through other people's devices, up to 8 away. Contacts you can only reach through others show \u201cReachable via \u2026\u201d, and private and group text messages to them go through those devices, end-to-end encrypted. Files, calls and screen sharing still need a direct link.")
-        } }
+        item { CountHeader("Connection") }
+        item { ExtendedReachCard() }
+        item { ReliabilityCard() }
+        item { CountHeader("App and data") }
         item { UpdatesCard() }
         item { ShareCard() }
-        item { ReliabilityCard() }
         item { BackupCard() }
         item { CrashReportsCard() }
+        item { CountHeader("About") }
         item { SettingsCard("Remote access", Ic.monitor) {
             Text("This phone can view and control a Windows PC. Every request is approved on the PC, and viewing and control are separate approvals.", color = Pc.muted, fontSize = 13.sp)
             Text("Android phones are never viewed or controlled by another Android device.", color = Pc.muted, fontSize = 13.sp)
@@ -361,17 +398,41 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
             Text("Messages and files travel directly between devices on your network, encrypted end to end. Nothing is sent to a server.", color = Pc.muted, fontSize = 13.sp)
         } }
         item {
-            val context = LocalContext.current
             val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
-            Text("MegaLAN for Android · $version", color = Pc.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text("MegaLAN for Android \u00b7 $version", color = Pc.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, start = 4.dp))
         }
     }
 }
 
 @Composable
-internal fun SettingsCard(title: String, icon: Int, content: @Composable ColumnScope.() -> Unit) {
-    CardBox { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { Ico(icon, Pc.accent, 20.dp); Text(title, Modifier.padding(start = 10.dp), color = Pc.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+private fun ExtendedReachCard() {
+    var how by rememberSaveable { mutableStateOf(false) }
+    SettingsCard("Extended reach", Ic.swap, "Reach people who are not on your Wi-Fi") {
+        Toggle("settings", "network_relay", "Turn on Extended reach", default = false, detail = "Contacts you can only reach through other people show \u201cReachable via \u2026\u201d and get your private and group text messages through those devices.")
+        Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { how = !how }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("How it works", color = Pc.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium); Ico(if (how) Ic.chevronDown else Ic.chevronRight, Pc.accent, 18.dp)
+        }
+        if (how) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Every few seconds your phone tells your contacts it is here. Each contact passes that on, up to 8 devices away.",
+                "When you message someone you cannot reach directly, the message is locked so only they can open it, then handed from device to device.",
+                "The devices in between can see who the message is for, never what it says, and they keep no copy.",
+                "Both people need Extended reach turned on. Text only: files, calls and screen sharing still need a direct link.").forEach {
+                Row { Text("\u2022", color = Pc.accent, modifier = Modifier.padding(end = 8.dp)); Text(it, color = Pc.muted, fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsCard(title: String, icon: Int, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    CardBox { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconChip(icon)
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(title, color = Pc.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                if (subtitle != null) Text(subtitle, color = Pc.muted, fontSize = 12.sp)
+            }
+        }
         content()
     } }
 }
