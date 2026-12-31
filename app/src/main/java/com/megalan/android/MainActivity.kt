@@ -27,7 +27,7 @@ import com.megalan.android.net.Remote
 object OpenChat { val id = kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }
 
 class MainActivity : ComponentActivity() {
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); intent.getStringExtra("chat")?.let { OpenChat.id.value = it } }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); intent.getStringExtra("chat")?.let { OpenChat.id.value = it }; ShareIntake.from(intent) }
 
     private val lockScope = kotlinx.coroutines.MainScope()
     override fun onDestroy() { lockScope.cancel(); super.onDestroy() }
@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         intent?.getStringExtra("chat")?.let { OpenChat.id.value = it }
+        ShareIntake.from(intent)
         if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         Platforms.init(this); ShareQuality.init(this)
         // The app may appear over the lock screen and wake the display only for a call: an incoming call that is ringing, or a call in progress.
@@ -60,6 +61,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = Pc.bg) {
                     CrashReportDialog()
                     UpdatePrompt()
+                    ShareTargetDialog(store)
                     var openId by rememberSaveable { mutableStateOf<String?>(null) }
                     val requested by OpenChat.id.collectAsState()
                     LaunchedEffect(requested) { requested?.let { openId = it; OpenChat.id.value = null } }

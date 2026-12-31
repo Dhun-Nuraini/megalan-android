@@ -115,6 +115,7 @@ fun TransferCard(t: Transfer, chatName: String = "") {
     var renaming by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
+    var forwarding by remember { mutableStateOf(false) }
     val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) { transfers()?.remove(t.id); transfers()?.send(t.chat, listOf(it), false) }
     }
@@ -171,7 +172,8 @@ fun TransferCard(t: Transfer, chatName: String = "") {
                 @Composable fun item(label: String, icon: Int, danger: Boolean = false, run: () -> Unit) =
                     DropdownMenuItem({ Text(label, color = if (danger) Pc.danger else Pc.text) }, { menu = false; run() }, leadingIcon = { Ico(icon, if (danger) Pc.danger else Pc.muted, 20.dp) })
                 if (fileUri != null || (t.kind != "FILE" && t.state == "COMPLETED")) item(if (t.kind == "FILE") "Open" else "Open Downloads", Ic.folder) { openIt() }
-                if (fileUri != null) item("Share", Ic.forward) { shareIt() }
+                if (fileUri != null) item("Forward", Ic.forward) { forwarding = true }
+                if (fileUri != null) item("Share", Ic.upload) { shareIt() }
                 item("Details", Ic.info) { details = true }
                 item("Copy name", Ic.copy) { (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("file", t.name)) }
                 if (t.out && !t.finished) item("Rename", Ic.pencil) { renaming = t.name }
@@ -184,6 +186,7 @@ fun TransferCard(t: Transfer, chatName: String = "") {
             }
         }
     }
+    if (forwarding) ChatPickerDialog(Store.get(context), "Forward to", { forwarding = false }) { chat -> fileUri?.let { transfers()?.send(chat, listOf(it), false) } }
     if (details) {
         val kind = if (t.kind == "FILE") (context.contentResolver.getType(fileUri ?: Uri.EMPTY) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.', "").lowercase()) ?: "File") else "Folder"
         val rows = buildList {

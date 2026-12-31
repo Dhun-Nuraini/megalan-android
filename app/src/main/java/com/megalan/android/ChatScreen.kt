@@ -129,7 +129,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
             Box {
                 IconAction(Ic.more, "More", Pc.muted) { more = true }
                 DropdownMenu(more, { more = false }, containerColor = Pc.raised) {
-                    MenuItem(Ic.folder, "Files") { files = true; more = false }
+                    if (!self) MenuItem(Ic.folder, "Files") { files = true; more = false }
                     MenuItem(Ic.search, if (query == null) "Search in chat" else "Close search") { query = if (query == null) "" else null; more = false }
                     if (gid != null) MenuItem(Ic.info, "Group info") { info = true; more = false }
                     if (!self && gid == null) {

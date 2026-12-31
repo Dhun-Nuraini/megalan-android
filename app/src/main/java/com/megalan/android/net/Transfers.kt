@@ -122,7 +122,7 @@ class Transfers internal constructor(
             val targets = if (!group) listOf(chat) else
                 if (store.groups.state(chat.drop(2))?.can(store.myId, "SEND_FILES") == true) store.targets(chat) else emptyList()
             for (uri in uris) runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }     // not every source allows keeping access
                 val name = Manifest.sanitize(displayName(uri, folder))
                 val check = !folder && !group
                 for (peer in targets) {
