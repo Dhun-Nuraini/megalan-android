@@ -17,8 +17,8 @@ import androidx.compose.ui.unit.sp
 import com.megalan.android.core.Group
 import kotlinx.coroutines.delay
 
-private const val GLOBE = R.drawable.ic_globe
-private const val LOCK = R.drawable.ic_lock
+private val GLOBE = R.drawable.ic_globe
+private val LOCK = R.drawable.ic_lock
 
 /** Two choices on one row: a small segmented control. */
 @Composable
