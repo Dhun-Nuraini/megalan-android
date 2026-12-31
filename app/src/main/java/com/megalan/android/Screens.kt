@@ -75,53 +75,22 @@ private fun NavBar(page: Page, unread: Int, select: (Page) -> Unit) {
 private fun HomePage(store: Store, version: Int, contacts: List<Contact>, name: String, open: (String) -> Unit, go: (Page) -> Unit) {
     val peers by LanState.peers.collectAsState()
     var newGroup by remember { mutableStateOf(false) }
-    val accepted = contacts.filter { it.state == "ACCEPTED" }
-    val onlineContacts = accepted.filter { peers[it.id] != null }
-    val all = remember(version) { conversations(store, contacts, name) }
-    val unread = all.sumOf { it.unread }
-    val recent = all.filter { it.time > 0 }.take(5)
+    val recent = remember(version) { conversations(store, contacts, name).filter { it.time > 0 }.take(4) }
     if (newGroup) NewGroupDialog { newGroup = false }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Row(Modifier.padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("MEGALAN", Modifier.weight(1f), color = Pc.accent, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
-                Box(Modifier.clip(CircleShape).clickable { go(Page.SETTINGS) }) { Avatar(name, size = 42.dp) }
-            }
-        }
-        item {   // what needs attention, in one card
-            val shape = RoundedCornerShape(20.dp)
-            Row(Modifier.fillMaxWidth().clip(shape).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF16284A), Pc.card))).border(1.dp, Pc.border, shape)
-                .clickable { go(Page.CHATS) }.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(if (unread > 0) "$unread unread message${if (unread == 1) "" else "s"}" else "You're all caught up", color = Pc.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${all.count { !it.self }} conversations \u00b7 ${onlineContacts.size} online", Modifier.padding(top = 4.dp), color = Pc.muted, fontSize = 13.sp)
+                    Text("MEGALAN", color = Pc.accent, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
                 }
-                if (unread > 0) CountBadge(unread) else IconChip(Ic.check, Pc.ok, Color(0xFF10261A), 40.dp)
+                Avatar(name, size = 44.dp)
             }
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ActionTile("Notes", "Your private space", Ic.bookmark, Modifier.weight(1f)) { open(SELF) }
-                    ActionTile("New group", "Chat with several people", Ic.users, Modifier.weight(1f)) { newGroup = true }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ActionTile("Contacts", "${accepted.size} people", Ic.user, Modifier.weight(1f)) { go(Page.CONTACTS) }
-                    ActionTile("Add contact", "Find nearby devices", Ic.userPlus, Modifier.weight(1f)) { go(Page.CONTACTS) }
-                }
-            }
-        }
-        if (onlineContacts.isNotEmpty()) {
-            item { CountHeader("Online now", onlineContacts.size) }
-            item {
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(onlineContacts, key = { "o" + it.id }) { c ->
-                        Column(Modifier.width(64.dp).clip(RoundedCornerShape(12.dp)).clickable { open(c.id) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Avatar(c.name, c.id, 56.dp, online = true)
-                            Text(c.name.ifBlank { c.id.take(6) }, Modifier.padding(top = 4.dp), color = Pc.text, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        }
-                    }
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Tile("Notes", Ic.bookmark, Modifier.weight(1f)) { open(SELF) }
+                Tile("Contacts", Ic.users, Modifier.weight(1f)) { go(Page.CONTACTS) }
+                Tile("New group", Ic.userPlus, Modifier.weight(1f)) { newGroup = true }
             }
         }
         item { SectionTitle("Recent conversations", "See all") { go(Page.CHATS) } }
@@ -131,13 +100,10 @@ private fun HomePage(store: Store, version: Int, contacts: List<Contact>, name: 
 }
 
 @Composable
-private fun ActionTile(title: String, subtitle: String, icon: Int, modifier: Modifier, click: () -> Unit) {
-    CardBox(modifier, click) { Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconChip(icon, Pc.accent, Pc.accentBg, 40.dp)
-        Column(Modifier.padding(start = 12.dp)) {
-            Text(title, color = Pc.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(subtitle, color = Pc.muted, fontSize = 11.sp, maxLines = 2)
-        }
+private fun Tile(label: String, icon: Int, modifier: Modifier, click: () -> Unit) {
+    CardBox(modifier, click) { Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Ico(icon, Pc.accent, 26.dp)
+        Text(label, color = Pc.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 8.dp))
     } }
 }
 

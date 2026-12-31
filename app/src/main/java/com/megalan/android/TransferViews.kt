@@ -56,7 +56,6 @@ fun AttachButton(peer: String) {
             DropdownMenuItem({ Text("Send files", color = Pc.text) }, { open = false; pickFiles.launch(arrayOf("*/*")) }, leadingIcon = { Ico(Ic.file, Pc.muted, 20.dp) })
             DropdownMenuItem({ Text("Take a photo", color = Pc.text) }, { open = false; val f = newFile(false); pending = f to false; runCatching { takePicture.launch(uriOf(f)) } }, leadingIcon = { Ico(Ic.camera, Pc.muted, 20.dp) })
             DropdownMenuItem({ Text("Record a video", color = Pc.text) }, { open = false; val f = newFile(true); pending = f to true; runCatching { takeVideo.launch(uriOf(f)) } }, leadingIcon = { Ico(Ic.video, Pc.muted, 20.dp) })
-            if (com.megalan.android.Platforms.of(peer) == "android") DropdownMenuItem({ Text("Send MegaLAN app", color = Pc.text) }, { open = false; sendApp(context, peer) }, leadingIcon = { Ico(Ic.smartphone, Pc.muted, 20.dp) })
             DropdownMenuItem({ Text("Send folder", color = Pc.text) }, { open = false; pickFolder.launch(null) }, leadingIcon = { Ico(Ic.folder, Pc.muted, 20.dp) })
         }
     }
@@ -212,16 +211,4 @@ fun TransferCard(t: Transfer, chatName: String = "") {
             dismissButton = { TextButton({ renaming = null }) { Text("Cancel", color = Pc.muted) } },
         )
     }
-}
-
-
-/** Gives the installed MegaLAN app to another phone as a normal file (the other phone installs it from the chat). */
-private fun sendApp(context: android.content.Context, peer: String) {
-    runCatching {
-        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "app"
-        val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
-        val copy = java.io.File(dir, "MegaLAN-$version.apk")
-        java.io.File(context.applicationInfo.sourceDir).copyTo(copy, true)
-        transfers()?.send(peer, listOf(androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".share", copy)), false)
-    }.onFailure { android.widget.Toast.makeText(context, "Could not prepare the app to send", android.widget.Toast.LENGTH_SHORT).show() }
 }
