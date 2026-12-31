@@ -175,8 +175,11 @@ private fun ChatsPage(store: Store, version: Int, contacts: List<Contact>, name:
         else -> true
     } }
     folderFor?.let { c -> ChatFolderDialog(c.id, c.title) { folderFor = null } }
+    var findGroups by remember { mutableStateOf(false) }
+    if (findGroups) FindGroupsDialog(store) { findGroups = false }
     Column(Modifier.fillMaxSize()) {
         PageTitle("Chats", convs.count { !it.self }.let { n -> val u = convs.sumOf { it.unread }; if (u > 0) "$u unread \u00b7 $n conversations" else "$n conversations" }) {
+            IconAction(R.drawable.ic_globe, "Find public groups", Pc.accent) { findGroups = true }
             IconAction(Ic.users, "New group", Pc.accent) { newGroup = true }
         }
         SearchPill(search, { search = it }, "Search all chats")

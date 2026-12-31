@@ -300,7 +300,7 @@ private fun Bubble(m: Message, head: Boolean, last: Boolean, group: Boolean, see
                 }
                 if (m.deleted) Row(verticalAlignment = Alignment.CenterVertically) {
                     Ico(Ic.ban, Pc.muted, 16.dp); Text("Message deleted", Modifier.padding(start = 6.dp), color = soft, fontStyle = FontStyle.Italic, fontSize = 14.sp)
-                } else Text(m.body, color = Color.White, fontSize = 15.5.sp, lineHeight = 21.sp)
+                } else LinkText(m.body, Color.White, 15.5.sp, 21.sp)
                 Row(Modifier.align(Alignment.End).padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (m.revision > 0 && !m.deleted) Text("edited  ", color = soft, fontSize = 10.sp)
                     Text(clock(m.time), color = soft, fontSize = 10.5.sp)

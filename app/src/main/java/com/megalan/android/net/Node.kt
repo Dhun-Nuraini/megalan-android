@@ -236,7 +236,131 @@ class Node(private val identity: Identity, private val name: String, private val
 
     private fun flushChat(chat: String) = store.targets(chat).forEach { flush(it) }
 
-    fun createGroup(name: String) { scope.launch { store.groups.create(identity, name) } }
+    fun createGroup(name: String, makePublic: Boolean = false, openJoin: Boolean = false) { scope.launch { store.groups.create(identity, name, makePublic, openJoin) } }
+
+    // ---- public groups: finding them, asking to join, answering
+    private class Found(val gid: String, var name: String = "", var desc: String = "", var join: String = "APPROVAL", var count: Int = 0, var icon: ByteArray = ByteArray(0), val peers: MutableSet<String> = HashSet())
+    private val found = LinkedHashMap<String, Found>()
+    private var scanUntil = 0L
+    val publicGroups = MutableStateFlow<List<Groups.Listing>>(emptyList())
+
+    private fun publishFound() {
+        publicGroups.value = synchronized(found) {
+            found.values.filter { it.name.isNotEmpty() }.sortedBy { it.name.lowercase() }
+                .map { Groups.Listing(it.gid, it.name, it.desc, it.join, it.count, it.icon, it.peers.toSet(), store.groups.hasMyRequest(it.gid)) }
+        }
+    }
+
+    /** Asks everybody nearby (contact or not) which public groups they are in. Answers collect in [publicGroups]. */
+    fun scanPublic() {
+        synchronized(found) { found.clear() }
+        publicGroups.value = emptyList()
+        scanUntil = System.currentTimeMillis() + 8_000
+        for (id in LanState.peers.value.keys.filter { it != myId }.take(60)) scope.launch {
+            if (store.contact(id)?.state == "BLOCKED") return@launch
+            sendWhenConnected(id, "PUBLIC_QUERY", emptyMap())
+        }
+    }
+
+    private suspend fun sendWhenConnected(id: String, type: String, body: Map<String, Any?>) {
+        reconnect(id)
+        repeat(12) { channels[id]?.let { it.post(type, body); return }; delay(500) }
+    }
+
+    /** Joins an open public group at once, or sends a request an admin must accept. Goes to every member that listed the group. */
+    fun requestJoin(gid: String) {
+        val entry = synchronized(found) { found[gid] }
+        if (entry == null) { toast("That group is no longer in the list. Search again."); return }
+        val ts = System.currentTimeMillis()
+        val sig = identity.sign(Group.joinRequestBytes(gid, name, ts))
+        store.groups.addMyRequest(gid, name)
+        val body = mapOf("gid" to gid, "name" to cleanName(name), "pub" to identity.signPublic, "ts" to ts, "sig" to sig)
+        publishFound()
+        for (p in entry.peers.toList()) scope.launch { sendWhenConnected(p, "GROUP_JOIN", body) }
+    }
+
+    private fun onPublicGroup(from: String, body: Map<String, Any?>) {
+        if (System.currentTimeMillis() > scanUntil) return                    // answers nobody asked for are ignored
+        val gid = body["gid"] as String
+        val join = body["join"] as String
+        if (join != "OPEN" && join != "APPROVAL") return
+        if (store.groups.joined(gid)) return
+        synchronized(found) {
+            if (gid !in found && found.size >= 100) return
+            val e = found.getOrPut(gid) { Found(gid) }
+            e.name = cleanName(body["name"] as String); e.desc = (body["desc"] as? String).orEmpty().take(512); e.join = join
+            e.count = (body["count"] as Long).coerceIn(0, 100000).toInt(); e.icon = body["icon"] as? ByteArray ?: ByteArray(0); e.peers.add(from)
+        }
+        publishFound()
+    }
+
+    private fun onGroupJoin(ch: Channel, body: Map<String, Any?>) {
+        val gid = body["gid"] as String
+        val name = body["name"] as String
+        val pub = body["pub"] as ByteArray
+        val ts = body["ts"] as Long
+        val sig = body["sig"] as ByteArray
+        val fwd = body["fwd"] == true
+        val from = ch.auth.peerId
+        val rid = Group.verifyJoinRequest(gid, name, pub, ts, sig) ?: return
+        val g = store.groups.state(gid) ?: return
+        if (!store.groups.joined(gid) || !g.isPublic || rid in g.members) return
+        if (!fwd && rid != from) return                                          // a direct request must come from the one asking
+        when {
+            g.isOpen -> {
+                if (fwd) return                                                  // an open group needs the newcomer's own signature over the current head
+                scope.launch {
+                    runCatching {
+                        store.groups.history(gid).forEach { ch.send("GROUP_OP", mapOf("op" to it)) }
+                        ch.send("GROUP_JOIN_OK", mapOf("gid" to gid, "seq" to g.seq))
+                    }
+                }
+            }
+            g.can(myId, "ADD_MEMBERS") -> {
+                if (store.groups.addJoinRequest(gid, name, pub, ts, sig) != null)
+                    notify(g.name, "${name.ifBlank { rid.take(8) }} asked to join this group. Open the group info to accept or decline.", "g:$gid")
+            }
+            !fwd -> for (admin in g.members.keys.filter { g.can(it, "ADD_MEMBERS") && it != myId }) channels[admin]?.post("GROUP_JOIN", body + ("fwd" to true))
+        }
+    }
+
+    private fun onGroupJoinOk(ch: Channel, body: Map<String, Any?>) {
+        val gid = body["gid"] as String
+        val from = ch.auth.peerId
+        val g = store.groups.state(gid) ?: return
+        if (!store.groups.hasMyRequest(gid) || myId in g.members || from !in g.members || g.seq != body["seq"] || !g.isOpen) return
+        val raw = store.groups.join(identity, gid, name) ?: return
+        ch.post("GROUP_OP", mapOf("op" to raw))
+        val now = store.groups.state(gid) ?: return
+        for (m in now.members.keys.filter { it != myId && it != from }) { store.enqueue(m, "GROUP_OP", mapOf("op" to raw)); scope.launch { flush(m) } }
+        publishFound()
+    }
+
+    /** Owner and admins: make the group public or private, and choose whether newcomers get in at once or need an answer. */
+    fun setAccess(gid: String, makePublic: Boolean, openJoin: Boolean) {
+        scope.launch {
+            try {
+                store.groups.change(identity, gid, "SET_ACCESS", mapOf("vis" to if (makePublic) "PUBLIC" else "PRIVATE", "join" to if (openJoin) "OPEN" else "APPROVAL")).forEach { flush(it) }
+                if (!makePublic || openJoin) store.groups.joinRequests(gid).forEach { store.groups.dropJoinRequest(gid, it.peer) }
+            } catch (e: GroupError) { toast(e.message ?: "Not allowed") }
+        }
+    }
+
+    fun approveJoin(gid: String, peer: String) {
+        scope.launch {
+            val r = store.groups.joinRequests(gid).firstOrNull { it.peer == peer } ?: return@launch
+            try {
+                store.groups.change(identity, gid, "ADD", mapOf("member" to peer, "pub" to r.pub, "name" to r.name)).forEach { flush(it) }
+                store.groups.dropJoinRequest(gid, peer)
+            } catch (e: GroupError) { toast(e.message ?: "Not allowed"); return@launch }
+            repeat(30) {
+                if (store.ops(peer).none { it.kind == "GROUP_OP" }) return@launch
+                reconnect(peer); flush(peer); delay(1_000)
+            }
+        }
+    }
+
+    fun rejectJoin(gid: String, peer: String) { store.groups.dropJoinRequest(gid, peer) }
 
     fun changeGroup(gid: String, kind: String, args: Map<String, Any?> = emptyMap()) {
         scope.launch {
@@ -540,6 +664,10 @@ class Node(private val identity: Identity, private val name: String, private val
                     body["about"] as? String ?: "")
             }
             "GROUP_OP" -> onGroupOp(ch, body["op"] as ByteArray)
+            "PUBLIC_QUERY" -> store.groups.myPublic().take(50).forEach { ch.post("PUBLIC_GROUP", it) }
+            "PUBLIC_GROUP" -> onPublicGroup(id, body)
+            "GROUP_JOIN" -> onGroupJoin(ch, body)
+            "GROUP_JOIN_OK" -> onGroupJoinOk(ch, body)
             "GROUP_HAVE" -> {
                 val gid = body["gid"] as String
                 val group = store.groups.state(gid)
@@ -597,14 +725,19 @@ class Node(private val identity: Identity, private val name: String, private val
         val op = try { Group.parse(raw) } catch (e: GroupError) { return }
         val known = store.groups.state(op.gid)
         // Only contacts may introduce a new group, or speak for one they are not in.
-        if ((known == null || from !in known.members) && store.contact(from)?.state != "ACCEPTED") return
+        val asked = store.groups.hasMyRequest(op.gid)                                         // the group I asked to join may hand me its log
+        val isJoin = known != null && op.kind == "JOIN" && op.actor == from                   // a newcomer's own signed entry into an open public group
+        if ((known == null || from !in known.members) && store.contact(from)?.state != "ACCEPTED" && !asked && !isJoin) return
         val change = store.groups.applyRemote(raw)
         if (change == null) {
             // We missed earlier operations of a group we know: ask the sender for the ones in between.
             if (known != null && from in known.members && op.seq > known.seq + 1) ch.post("GROUP_HAVE", mapOf("gid" to op.gid, "seq" to known.seq))
             return
         }
-        if (change.isMember && !change.wasMember)
+        if (op.kind == "JOIN" && change.wasMember) {                  // pass the newcomer on to the members they could not reach, and tell my user
+            store.groups.state(op.gid)?.members?.keys?.filter { it != myId && it != from && it != op.actor }?.forEach { m -> store.enqueue(m, "GROUP_OP", mapOf("op" to raw)); scope.launch { flush(m) } }
+            notify(change.name, "${(op.args["name"] as? String).orEmpty().ifBlank { "Someone" }} joined this group", "g:${op.gid}")
+        } else if (change.isMember && !change.wasMember)
             notify(change.name, if (change.invited) "You are invited to this group" else "You were added to this group", "g:${change.gid}")
         else if (change.wasMember && !change.isMember) notify(change.name, "You are no longer in this group", null)
     }

@@ -22,6 +22,11 @@ class Group {
     private var head = ByteArray(32)
     val members = LinkedHashMap<String, GroupMember>()   // join order matters when the owner leaves
     private val permissions = HashMap(DEFAULT_PERMISSIONS)
+    /** PRIVATE or PUBLIC; for public groups [join] says whether newcomers get in at once (OPEN) or an admin must accept them (APPROVAL). */
+    var visibility = "PRIVATE"; private set
+    var join = "APPROVAL"; private set
+    val isPublic get() = visibility == "PUBLIC"
+    val isOpen get() = isPublic && join == "OPEN"
 
     fun role(id: String) = members[id]?.role
 
@@ -51,6 +56,15 @@ class Group {
             gid = op.gid
             name = cleanName(a["name"] as String)
             members[op.actor] = GroupMember("OWNER", pub, "")
+        } else if (op.kind == "JOIN") {
+            if (seq == -1L || op.gid != gid) throw GroupError("unknown group")
+            if (op.actor in members) throw GroupError("already a member")
+            if (!isOpen) throw GroupError("this group cannot be joined without approval")
+            if (members.size >= MAX_MEMBERS) throw GroupError("the group is full")
+            val pub = a["pub"] as ByteArray
+            if (peerIdOf(pub) != op.actor) throw GroupError("actor/key mismatch")
+            verify(op, pub)
+            members[op.actor] = GroupMember("MEMBER", pub, cleanName(a["name"] as String))
         } else {
             if (seq == -1L || op.gid != gid) throw GroupError("unknown group")
             val actor = members[op.actor] ?: throw GroupError("actor is not a member")
@@ -97,6 +111,10 @@ class Group {
                 val jpeg = icon.size > 3 && icon[0] == 0xFF.toByte() && icon[1] == 0xD8.toByte()
                 if (icon.isNotEmpty() && !png && !jpeg) throw GroupError("the icon must be a PNG or JPEG image")
             }
+            "SET_ACCESS" -> {
+                need("MANAGE_PERMISSIONS")
+                if (a["vis"] !in listOf("PRIVATE", "PUBLIC") || a["join"] !in listOf("OPEN", "APPROVAL")) throw GroupError("invalid access setting")
+            }
             "SET_PERM" -> {
                 need("MANAGE_PERMISSIONS")
                 val permission = a["perm"] as String
@@ -129,6 +147,7 @@ class Group {
             "RENAME" -> name = cleanName(a["name"] as String)
             "SET_DESC" -> description = (a["desc"] as String).take(512)
             "SET_ICON" -> icon = a["icon"] as ByteArray
+            "SET_ACCESS" -> { visibility = a["vis"] as String; join = a["join"] as String }
             "SET_PERM" -> permissions[a["perm"] as String] = a["min_role"] as String
         }
     }
@@ -152,8 +171,18 @@ class Group {
             "SET_ROLE" to mapOf("member" to (true to 32), "role" to (true to 8)),
             "TRANSFER" to mapOf("member" to (true to 32)), "RENAME" to mapOf("name" to (true to 64)),
             "SET_PERM" to mapOf("perm" to (true to 32), "min_role" to (true to 8)),
+            "SET_ACCESS" to mapOf("vis" to (true to 8), "join" to (true to 8)),
+            "JOIN" to mapOf("pub" to (false to 32), "name" to (true to 64)),
             "SET_DESC" to mapOf("desc" to (true to 512)), "SET_ICON" to mapOf("icon" to (false to 12000)),
         )
+
+        /** What a stranger signs to ask for entry into a public group (kept apart from the group log until an admin accepts). */
+        fun joinRequestBytes(gid: String, name: String, ts: Long) = "MEGALAN/1 group-join".toByteArray() + gid.toByteArray() + byteArrayOf(0) + ts.toString().toByteArray() + byteArrayOf(0) + name.toByteArray()
+
+        /** The requester's id if the request really is signed by them and recent, else null. */
+        fun verifyJoinRequest(gid: String, name: String, pub: ByteArray, ts: Long, sig: ByteArray, now: Long = System.currentTimeMillis()): String? = try {
+            if (kotlin.math.abs(now - ts) > 7L * 24 * 3600 * 1000 || pub.size != 32 || !verifySignature(pub, sig, joinRequestBytes(gid, name, ts))) null else peerIdOf(pub)
+        } catch (e: Exception) { null }
 
         fun deriveId(pub: ByteArray, nonce: ByteArray) = sha256("MEGALAN/1 group".toByteArray(), pub, nonce).hex().take(32)
 

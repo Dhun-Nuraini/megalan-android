@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
                     CrashReportDialog()
                     UpdatePrompt()
                     ShareTargetDialog(store)
+                    LinkConfirmDialog()
                     var openId by rememberSaveable { mutableStateOf<String?>(null) }
                     val requested by OpenChat.id.collectAsState()
                     LaunchedEffect(requested) { requested?.let { openId = it; OpenChat.id.value = null } }

@@ -22,11 +22,16 @@ import com.megalan.android.core.Group
 @Composable
 fun NewGroupDialog(close: () -> Unit) {
     var name by remember { mutableStateOf("") }
+    var public by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = close, containerColor = Pc.panel,
         title = { Text("New group", color = Pc.text) },
-        text = { PcField(name, { name = it.take(64) }, "Group name") },
-        confirmButton = { PrimaryButton("Create", Ic.plus, enabled = name.isNotBlank()) { LanService.node?.createGroup(name); close() } },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PcField(name, { name = it.take(64) }, "Group name")
+            GroupTypePicker(public, open, { p, o -> public = p; open = o })
+        } },
+        confirmButton = { PrimaryButton("Create", Ic.plus, enabled = name.isNotBlank()) { LanService.node?.createGroup(name, public, public && open); close() } },
         dismissButton = { TextButton(close) { Text("Cancel", color = Pc.muted) } },
     )
 }
@@ -76,6 +81,7 @@ fun GroupDialog(store: Store, gid: String, group: Group, contacts: List<Contact>
                             if (canEdit) SoftButton("Edit", Ic.pencil) { editing = !editing; adding = false }
                         }
                     }
+                    GroupAccessCard(store, gid, group)
                     if (editing && canEdit) CardBox { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Edit group", color = Pc.text, fontWeight = FontWeight.SemiBold)
                         PcField(name, { name = it.take(64) }, "Group name")

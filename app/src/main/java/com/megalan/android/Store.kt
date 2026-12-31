@@ -61,6 +61,12 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
         createCalls(db)
         createChess(db)
         createSeen(db)
+        createPublicGroups(db)
+    }
+
+    private fun createPublicGroups(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS group_join_requests(gid TEXT NOT NULL, peer_id TEXT NOT NULL, name TEXT NOT NULL, pub BLOB NOT NULL, ts INTEGER NOT NULL, sig BLOB NOT NULL, PRIMARY KEY(gid, peer_id))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS group_my_requests(gid TEXT PRIMARY KEY, name TEXT NOT NULL, ts INTEGER NOT NULL)")
     }
 
     private fun createSeen(db: SQLiteDatabase) =
@@ -109,6 +115,7 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
         if (old < 7) createChess(db)
         if (old < 8) db.execSQL("ALTER TABLE contacts ADD COLUMN blocked_from TEXT NOT NULL DEFAULT ''")
         if (old < 9) createSeen(db)
+        if (old < 10) createPublicGroups(db)
         if (old < 5) db.execSQL("ALTER TABLE transfers ADD COLUMN voice INTEGER NOT NULL DEFAULT 0")
     }
 
@@ -628,7 +635,7 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
         query("SELECT $column FROM transfers WHERE id=?", id) { it.getBlob(0) }.firstOrNull()
 
     companion object {
-        const val DB_VERSION = 9
+        const val DB_VERSION = 10
         @Volatile private var instance: Store? = null
         fun get(context: Context): Store = instance ?: synchronized(this) {
             instance ?: open(context.applicationContext).also { instance = it }
