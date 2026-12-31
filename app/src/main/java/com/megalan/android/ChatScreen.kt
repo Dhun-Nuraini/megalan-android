@@ -52,6 +52,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
     val gid = if (contact.id.startsWith("g:")) contact.id.drop(2) else null
     val group = remember(contact.id, version) { gid?.let { store.groups.state(it) } }
     var info by remember { mutableStateOf(false) }
+    var files by remember { mutableStateOf(false) }
     var profile by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var draft by rememberSaveable(contact.id) { mutableStateOf("") }
@@ -128,6 +129,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
             Box {
                 IconAction(Ic.more, "More", Pc.muted) { more = true }
                 DropdownMenu(more, { more = false }, containerColor = Pc.raised) {
+                    MenuItem(Ic.folder, "Files") { files = true; more = false }
                     MenuItem(Ic.search, if (query == null) "Search in chat" else "Close search") { query = if (query == null) "" else null; more = false }
                     if (gid != null) MenuItem(Ic.info, "Group info") { info = true; more = false }
                     if (!self && gid == null) {
@@ -246,6 +248,7 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
     if (chess) ChessChallengeDialog(contact.name, { chess = false }) { idx ->
         if (reachable(context, contact.id)) { LanService.node?.games?.invite(contact.id, idx); GameBus.show.value = true }; chess = false
     }
+    if (files) FilesDialog(store, contact.id, contact.name) { files = false }
     if (info && gid != null && group != null) GroupDialog(store, gid, group, contacts) { info = false }
     forward?.let { m ->
         AlertDialog(

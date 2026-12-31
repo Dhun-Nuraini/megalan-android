@@ -12,7 +12,14 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -185,26 +192,46 @@ fun VoiceRecorderBar(chat: String, close: () -> Unit) {
         onDispose { if (recorder.active) recorder.stop(); VoicePlayer.stop() }
     }
 
-    Row(Modifier.fillMaxWidth().background(Pc.panel).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    val history = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(phase) { if (phase == "RECORDING") { history.clear(); recorder.level.collect { history.add(it.coerceIn(0f, 1f)); if (history.size > 42) history.removeAt(0) } } }
+    val pulse by rememberInfiniteTransition(label = "rec").animateFloat(1f, 0.25f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "dot")
+    val shape = RoundedCornerShape(30.dp)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(shape).background(Pc.card).border(1.dp, Pc.border, shape).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         when (phase) {
             "RECORDING" -> {
                 IconAction(Ic.trash, "Cancel", Pc.danger) { recorder.stop(); close() }
-                Box(Modifier.size(10.dp).clip(CircleShape).background(Pc.danger))
-                Text(Voice.duration(seconds.toDouble()), Modifier.padding(horizontal = 10.dp), color = Pc.text, fontWeight = FontWeight.SemiBold)
-                LinearProgressIndicator(progress = { level.coerceIn(0f, 1f) }, Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)), color = Pc.accent, trackColor = Pc.raised)
+                Box(Modifier.size(10.dp).alpha(pulse).clip(CircleShape).background(Pc.danger))
+                Text(Voice.duration(seconds.toDouble()), Modifier.padding(horizontal = 10.dp), color = Pc.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Waveform(history.toList().let { h -> List(42 - h.size) { 0.04f } + h }, 0f, Pc.accent, Pc.border, Modifier.weight(1f).height(34.dp))
                 Spacer(Modifier.width(8.dp))
-                RoundButton(Ic.stop, Pc.accentSolid) { finish() }
+                RoundButton(Ic.stop, Pc.danger) { finish() }
             }
             "PREVIEW" -> {
                 val f = file
                 val uri = f?.let { Uri.fromFile(it).toString() }
                 val playing by VoicePlayer.current.collectAsState()
+                val position by VoicePlayer.position.collectAsState()
+                val bars = remember(f) { runCatching { Voice.peaks(f!!.readBytes()) }.getOrNull() ?: List(48) { 0.2f } }
                 IconAction(Ic.trash, "Discard", Pc.danger) { f?.delete(); close() }
-                IconAction(if (playing == uri) Ic.pause else Ic.play, "Play", Pc.accent) { uri?.let { VoicePlayer.toggle(it) } }
-                Text(Voice.duration(seconds.toDouble()), Modifier.weight(1f), color = Pc.text)
+                Box(Modifier.size(40.dp).clip(CircleShape).background(Pc.accentBg).clickable { uri?.let { VoicePlayer.toggle(it) } }, contentAlignment = Alignment.Center) { Ico(if (playing == uri) Ic.pause else Ic.play, Pc.accent, 20.dp) }
+                Waveform(bars, if (playing == uri) position else 0f, Pc.accent, Pc.border, Modifier.weight(1f).height(34.dp).padding(horizontal = 10.dp))
+                Text(Voice.duration(seconds.toDouble()), Modifier.padding(end = 8.dp), color = Pc.muted, fontSize = 13.sp)
                 RoundButton(Ic.send, Pc.accentSolid) { f?.let { transfers()?.sendVoice(chat, it) }; close() }
             }
-            else -> Text("Starting…", Modifier.padding(12.dp), color = Pc.muted)
+            else -> Text("Starting\u2026", Modifier.padding(12.dp), color = Pc.muted)
+        }
+    }
+}
+
+/** Vertical bars for a voice note. Bars up to [progress] (0..1) are drawn in the bright colour. */
+@Composable
+fun Waveform(bars: List<Float>, progress: Float, played: Color, idle: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        if (bars.isEmpty()) return@Canvas
+        val slot = size.width / bars.size
+        bars.forEachIndexed { i, peak ->
+            val h = maxOf(3.dp.toPx(), peak.coerceIn(0f, 1f) * size.height)
+            drawRoundRect(if (i < progress * bars.size) played else idle, Offset(i * slot + slot * 0.2f, (size.height - h) / 2), Size(slot * 0.6f, h), CornerRadius(slot * 0.3f))
         }
     }
 }
@@ -237,23 +264,18 @@ fun VoiceCard(t: Transfer) {
     val shown = t.out && t.state != "COMPLETED" && t.state != "FAILED" && t.state != "CANCELLED"
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (t.out) Alignment.End else Alignment.Start) {
-        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(16.dp)).background(if (t.out) Pc.bubbleOut else Pc.bubbleIn).padding(10.dp)) {
+        Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp)).background(if (t.out) Pc.bubbleOut else Pc.bubbleIn).padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(Pc.accentSolid).clickable(enabled = ready || local) { VoicePlayer.toggle(uri) }, contentAlignment = Alignment.Center) {
-                    Ico(if (isPlaying) Ic.pause else Ic.play, Color.White, 20.dp)
+                Box(Modifier.size(46.dp).clip(CircleShape).background(Color.White).clickable(enabled = ready || local) { VoicePlayer.toggle(uri) }, contentAlignment = Alignment.Center) {
+                    Ico(if (isPlaying) Ic.pause else Ic.play, if (t.out) Pc.bubbleOut else Pc.accentSolid, 22.dp)
                 }
-                val primary = Color.White
-                val muted = Color.White.copy(alpha = 0.35f)
-                Canvas(Modifier.weight(1f).height(36.dp).padding(horizontal = 10.dp)) {
-                    val slot = size.width / bars.size
-                    bars.forEachIndexed { i, peak ->
-                        val h = maxOf(3.dp.toPx(), peak * size.height)
-                        val colour = if (isPlaying && i < position * bars.size) primary else muted
-                        drawRoundRect(colour, Offset(i * slot + slot * 0.2f, (size.height - h) / 2),
-                            Size(slot * 0.6f, h), CornerRadius(slot * 0.3f))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Waveform(bars, if (isPlaying) position else 0f, Color.White, Color.White.copy(alpha = 0.3f), Modifier.fillMaxWidth().height(32.dp))
+                    Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Ico(Ic.mic, Color.White.copy(alpha = 0.7f), 12.dp)
+                        Text(data?.second?.let { Voice.duration(it) } ?: "Voice message", Modifier.padding(start = 4.dp), color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
                     }
                 }
-                Text(data?.second?.let { Voice.duration(it) } ?: "", color = Pc.text, fontSize = 12.sp)
             }
             if (!ready || shown || t.error.isNotEmpty()) {
                 Text(t.state.lowercase().replaceFirstChar { it.uppercase() } + if (t.error.isNotEmpty()) " · ${t.error}" else "", color = if (t.error.isNotEmpty()) Pc.danger else Pc.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))

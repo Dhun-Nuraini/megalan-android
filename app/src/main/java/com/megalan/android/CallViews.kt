@@ -163,6 +163,8 @@ private fun ScreenViewer(s: CallState) {
         // A small pill in the corner instead of a full-width banner: the picture keeps the whole display.
         Row(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xB30F1318)).padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("${s.name}'s screen", color = Pc.text, fontSize = 11.sp, maxLines = 1)
+            val muted by com.megalan.android.net.ScreenSoundState.muted.collectAsState()
+            MiniAction(if (muted) "Unmute" else "Mute", Pc.accent) { com.megalan.android.net.ScreenSoundState.muted.value = !muted }
             MiniAction("Close", Pc.danger) { calls()?.hangup() }
         }
     }

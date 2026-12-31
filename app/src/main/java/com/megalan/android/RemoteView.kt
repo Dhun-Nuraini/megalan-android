@@ -290,6 +290,8 @@ private fun ScreenSurface(active: Boolean, frame: android.graphics.Bitmap?, ende
             }, contentScale = ContentScale.Fit)
         }
         Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val muted by com.megalan.android.net.ScreenSoundState.muted.collectAsState()
+            KeyChip(if (muted) "Sound off" else "Sound on", muted, if (muted) Ic.micOff else Ic.volume) { com.megalan.android.net.ScreenSoundState.muted.value = !muted }
             if (zoom > 1f) KeyChip("Move view", panning, Ic.move) { panning = !panning }
             KeyChip("Zoom ${zoom.toInt()}x", false, Ic.zoomIn) { zoom = if (zoom >= 3f) 1f else zoom + 1f; if (zoom == 1f) { pan = Offset.Zero; panning = false } }
         }

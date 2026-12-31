@@ -4,12 +4,15 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 
+object ScreenSoundState { val muted = kotlinx.coroutines.flow.MutableStateFlow(false) }
+
 /** Plays the sound that comes with a shared screen (PCM16 mono 16 kHz in pieces of 100 ms). Pieces are dropped, never queued, so it stays in step with the picture. */
 class ScreenSound {
     private var track: AudioTrack? = null
     private var failed = false
 
     @Synchronized fun play(pcm: ByteArray) {
+        if (ScreenSoundState.muted.value) return
         if (failed || pcm.isEmpty() || pcm.size % 2 != 0) return
         if (track == null) track = runCatching {
             AudioTrack.Builder()
