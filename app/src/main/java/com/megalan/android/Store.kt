@@ -311,6 +311,8 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
         "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%") { Hit(it.getString(0), it.getString(1), it.getLong(2), it.getInt(3) == 1) }
     fun lastMessage(chat: String) = messageRows("WHERE peer_id=? AND deleted<2 ORDER BY created_at DESC, rowid DESC LIMIT 1", chat).firstOrNull()
     fun message(id: String) = messageRows("WHERE id=?", id).firstOrNull()
+    /** The newest file, folder or voice note in a chat, for the chat list. */
+    fun lastTransfer(chat: String) = transferRows("WHERE chat=? AND hidden=0 AND state NOT IN ('CANCELLED','REJECTED') ORDER BY created_at DESC LIMIT 1", chat).firstOrNull()
 
     fun messages(id: String) = messageRows("WHERE peer_id=? AND deleted<2 ORDER BY created_at DESC, rowid DESC LIMIT 500", id)
     fun pending(id: String) = messageRows("WHERE peer_id=? AND mine=1 AND state='PENDING' AND deleted=0 ORDER BY created_at, rowid LIMIT 200", id)
@@ -442,6 +444,17 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "m
         val ref = ref(myId, m)
         if (old != null && old != emoji) fanOut(peer, "REACT", mapOf("ref" to ref, "emoji" to old, "on" to false))
         fanOut(peer, "REACT", mapOf("ref" to ref, "emoji" to emoji, "on" to (old != emoji)))
+        changed()
+    }
+
+    fun myReaction(id: String): String? = query("SELECT emoji FROM reactions WHERE message_id=? AND reactor='me'", id) { it.getString(0) }.firstOrNull()
+
+    /** Takes my reaction off a message, and tells the others. */
+    @Synchronized fun unreact(myId: String, peer: String, id: String) {
+        val m = message(id) ?: return
+        val old = myReaction(id) ?: return
+        writableDatabase.delete("reactions", "message_id=? AND reactor='me'", arrayOf(id))
+        fanOut(peer, "REACT", mapOf("ref" to ref(myId, m), "emoji" to old, "on" to false))
         changed()
     }
 

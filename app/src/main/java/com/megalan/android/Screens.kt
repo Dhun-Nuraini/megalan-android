@@ -113,7 +113,13 @@ private class Conv(val id: String, val title: String, val preview: String, val t
 
 private fun conversations(store: Store, contacts: List<Contact>, myName: String): List<Conv> {
     fun preview(chat: String): Pair<String, Long> {
-        val m = store.lastMessage(chat) ?: return "" to 0L
+        val m = store.lastMessage(chat)
+        val t = store.lastTransfer(chat)
+        if (t != null && (m == null || t.time > m.time)) {             // the newest thing in the chat is a file, so say that
+            val what = when { t.voice -> "Voice message"; t.kind == "FILE" -> t.name; else -> "Folder: ${t.name}" }
+            return (if (t.out && chat != SELF) "You: $what" else what) to t.time
+        }
+        if (m == null) return "" to 0L
         val text = if (m.deleted) "Message deleted" else m.body.replace('\n', ' ')
         return (if (m.mine && chat != SELF) "You: $text" else text) to m.time
     }

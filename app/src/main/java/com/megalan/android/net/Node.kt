@@ -233,6 +233,7 @@ class Node(private val identity: Identity, private val name: String, private val
     fun edit(peer: String, id: String, text: String) { scope.launch { store.edit(peer, id, text); flushChat(peer) } }
     fun delete(peer: String, id: String, everyone: Boolean) { scope.launch { store.delete(peer, id, everyone); flushChat(peer) } }
     fun react(peer: String, id: String, emoji: String) { scope.launch { store.react(myId, peer, id, emoji); flushChat(peer) } }
+    fun unreact(peer: String, id: String) { scope.launch { store.unreact(myId, peer, id); flushChat(peer) } }
     fun pin(peer: String, id: String) { scope.launch { store.togglePin(myId, peer, id); flushChat(peer) } }
 
     private fun flushChat(chat: String) = store.targets(chat).forEach { flush(it) }

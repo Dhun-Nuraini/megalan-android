@@ -214,10 +214,12 @@ fun ChatScreen(store: Store, contact: Contact, contacts: List<Contact>, version:
         ModalBottomSheet({ done() }, containerColor = Pc.panel, contentColor = Pc.text) {
             Column(Modifier.padding(bottom = 20.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    val mine = remember(m.id, m.reactions) { store.myReaction(m.id) }
                     REACTIONS.forEach { e ->
-                        Box(Modifier.size(48.dp).clip(CircleShape).background(if (e in m.reactions) Pc.accentBg else Pc.raised).clickable { LanService.node?.react(contact.id, m.id, e); done() }, contentAlignment = Alignment.Center) { Text(e, fontSize = 22.sp) }
+                        Box(Modifier.size(48.dp).clip(CircleShape).background(if (e == mine) Pc.accentBg else Pc.raised).clickable { LanService.node?.react(contact.id, m.id, e); done() }, contentAlignment = Alignment.Center) { Text(e, fontSize = 22.sp) }
                     }
                 }
+                if (remember(m.id, m.reactions) { store.myReaction(m.id) } != null) SheetRow(Ic.x, "Remove my reaction") { LanService.node?.unreact(contact.id, m.id); done() }
                 SheetRow(Ic.reply, "Reply") { replyId = m.id; editId = null; done() }
                 SheetRow(Ic.forward, "Forward") { forward = m; done() }
                 SheetRow(Ic.copy, "Copy") {

@@ -36,6 +36,7 @@ fun AttachButton(peer: String) {
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder = it }
     val context = LocalContext.current
+    var sendApps by remember { mutableStateOf(false) }
     var captured by remember { mutableStateOf<Pair<java.io.File, Boolean>?>(null) }   // file, is it a video
     var pending by remember { mutableStateOf<Pair<java.io.File, Boolean>?>(null) }
     fun newFile(video: Boolean): java.io.File {
@@ -50,12 +51,14 @@ fun AttachButton(peer: String) {
     val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
         pending?.let { (f, v) -> if (ok && f.length() > 0) { saveToCamera(context, f, v); captured = f to v } else f.delete() }; pending = null
     }
+    if (sendApps) SendAppsDialog(peer) { sendApps = false }
     Box {
         IconAction(Ic.paperclip, "Attach", Pc.muted) { open = true }
         DropdownMenu(open, { open = false }, containerColor = Pc.raised) {
             DropdownMenuItem({ Text("Send files", color = Pc.text) }, { open = false; pickFiles.launch(arrayOf("*/*")) }, leadingIcon = { Ico(Ic.file, Pc.muted, 20.dp) })
             DropdownMenuItem({ Text("Take a photo", color = Pc.text) }, { open = false; val f = newFile(false); pending = f to false; runCatching { takePicture.launch(uriOf(f)) } }, leadingIcon = { Ico(Ic.camera, Pc.muted, 20.dp) })
             DropdownMenuItem({ Text("Record a video", color = Pc.text) }, { open = false; val f = newFile(true); pending = f to true; runCatching { takeVideo.launch(uriOf(f)) } }, leadingIcon = { Ico(Ic.video, Pc.muted, 20.dp) })
+            if (Platforms.of(peer) == "android") DropdownMenuItem({ Text("Send apps", color = Pc.text) }, { open = false; sendApps = true }, leadingIcon = { Ico(Ic.download, Pc.muted, 20.dp) })
             DropdownMenuItem({ Text("Send folder", color = Pc.text) }, { open = false; pickFolder.launch(null) }, leadingIcon = { Ico(Ic.folder, Pc.muted, 20.dp) })
         }
     }
@@ -116,6 +119,7 @@ fun TransferCard(t: Transfer, chatName: String = "") {
     var menu by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf(false) }
+    var confirmInstall by remember { mutableStateOf(false) }
     val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) { transfers()?.remove(t.id); transfers()?.send(t.chat, listOf(it), false) }
     }
@@ -172,6 +176,7 @@ fun TransferCard(t: Transfer, chatName: String = "") {
                 @Composable fun item(label: String, icon: Int, danger: Boolean = false, run: () -> Unit) =
                     DropdownMenuItem({ Text(label, color = if (danger) Pc.danger else Pc.text) }, { menu = false; run() }, leadingIcon = { Ico(icon, if (danger) Pc.danger else Pc.muted, 20.dp) })
                 if (fileUri != null || (t.kind != "FILE" && t.state == "COMPLETED")) item(if (t.kind == "FILE") "Open" else "Open Downloads", Ic.folder) { openIt() }
+                if (fileUri != null && !t.out && AppShare.isApp(t.name)) item("Install", Ic.download) { confirmInstall = true }
                 if (fileUri != null) item("Forward", Ic.forward) { forwarding = true }
                 if (fileUri != null) item("Share", Ic.upload) { shareIt() }
                 item("Details", Ic.info) { details = true }
@@ -186,6 +191,11 @@ fun TransferCard(t: Transfer, chatName: String = "") {
             }
         }
     }
+    if (confirmInstall) AlertDialog(onDismissRequest = { confirmInstall = false }, containerColor = Pc.panel,
+        title = { Text("Install this app?", color = Pc.text) },
+        text = { Text("${t.name.substringBeforeLast('.')} came from ${chatName.ifBlank { "a contact" }}. Only install apps from people you trust. Android will ask you to confirm.", color = Pc.muted) },
+        confirmButton = { TextButton({ confirmInstall = false; fileUri?.let { AppShare.install(context, it, t.name) } }) { Text("Install", color = Pc.accent) } },
+        dismissButton = { TextButton({ confirmInstall = false }) { Text("Cancel", color = Pc.muted) } })
     if (forwarding) ChatPickerDialog(Store.get(context), "Forward to", { forwarding = false }) { chat -> fileUri?.let { transfers()?.send(chat, listOf(it), false) } }
     if (details) {
         val kind = if (t.kind == "FILE") (context.contentResolver.getType(fileUri ?: Uri.EMPTY) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.', "").lowercase()) ?: "File") else "Folder"
