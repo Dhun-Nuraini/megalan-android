@@ -418,9 +418,6 @@ private fun ExtendedReachCard() {
     SettingsCard("Extended reach", Ic.swap, "Reach people who are not on your Wi-Fi") {
         TrustedNetworksWarning()
         Toggle("settings", "network_relay", "Turn on Extended reach", default = true, detail = "Contacts you can only reach through other people show \u201cReachable via \u2026\u201d and get your private and group text messages through those devices.")
-        Toggle("settings", "relay_carry", "Carry messages for other people", default = true, detail = "Pass messages along for others. They are locked, so you cannot read them. Held up to 6 hours if the next device is away.")
-        Toggle("settings", "relay_charging", "Only carry while charging", default = false, detail = "Saves battery. Your own messages still go out.")
-        HopLimit()
         Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { how = !how }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("How it works", color = Pc.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium); Ico(if (how) Ic.chevronDown else Ic.chevronRight, Pc.accent, 18.dp)
         }
@@ -447,20 +444,6 @@ internal fun SettingsCard(title: String, icon: Int, subtitle: String? = null, co
         }
         content()
     } }
-}
-
-@Composable
-private fun HopLimit() {
-    val context = LocalContext.current
-    val store = remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
-    var n by remember { mutableStateOf(store.getInt("relay_hops", 8).coerceIn(1, 8)) }
-    fun set(v: Int) { n = v.coerceIn(1, 8); store.edit().putInt("relay_hops", n).apply() }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Text("Furthest distance", color = Pc.text, fontSize = 15.sp); Text("How many devices a message may pass through", color = Pc.muted, fontSize = 12.sp) }
-        Text("\u2212", color = Pc.accent, fontSize = 22.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { set(n - 1) }.padding(horizontal = 12.dp, vertical = 4.dp))
-        Text("$n", color = Pc.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Text("+", color = Pc.accent, fontSize = 22.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { set(n + 1) }.padding(horizontal = 12.dp, vertical = 4.dp))
-    }
 }
 
 @Composable
