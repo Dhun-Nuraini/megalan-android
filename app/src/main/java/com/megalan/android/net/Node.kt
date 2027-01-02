@@ -102,7 +102,7 @@ class Node(private val identity: Identity, private val name: String, private val
         { calls.active || Remote.state.value.peer != null },
         { prefs().getString("status", null) == "DO_NOT_DISTURB" }, { name })
 
-    internal val relay = Relay(identity, { name }, store, { channels }, { prefs().getBoolean("network_relay", false) },
+    internal val relay = Relay(identity, { name }, store, { channels }, { prefs().getBoolean("network_relay", true) },
         { src, mid, text -> if (store.receive(src, mid, text, null, false)) notify(store.contact(src)?.name ?: src.take(8), text.take(200), src) },
         { src, gid, mid, text -> receiveGroupText(src, gid, mid, text, null, false) })
 

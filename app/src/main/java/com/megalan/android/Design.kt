@@ -135,6 +135,18 @@ fun Note(title: String, detail: String, icon: Int = Ic.info) {
     } }
 }
 
+/** The standing reminder about networks, shown where people connect. */
+@Composable
+fun TrustedNetworksWarning(modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF2B2110)).padding(12.dp), verticalAlignment = Alignment.Top) {
+        Ico(Ic.alert, Pc.warn, 18.dp, Modifier.padding(top = 1.dp))
+        Column(Modifier.padding(start = 10.dp)) {
+            Text("Only connect to trusted networks", color = Pc.warn, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text("Anyone on the same Wi-Fi can see that MegaLAN is running and send you a contact request. Avoid public or shared Wi-Fi, and only accept people you know.", color = Pc.muted, fontSize = 12.sp)
+        }
+    }
+}
+
 @Composable
 fun Pill(text: String, color: Color = Pc.ok, bg: Color = Pc.okBg) {
     Box(Modifier.clip(CircleShape).background(bg).padding(horizontal = 10.dp, vertical = 4.dp)) { Text(text, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium) }

@@ -10,8 +10,8 @@ android {
         applicationId = "com.megalan.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 49
-        versionName = "0.49"
+        versionCode = 50
+        versionName = "0.50"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

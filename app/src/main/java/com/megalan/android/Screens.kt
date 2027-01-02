@@ -315,6 +315,7 @@ private fun ContactsPage(contacts: List<Contact>, open: (String) -> Unit) {
                 Avatar(c.name, c.id); Text(c.name, Modifier.weight(1f).padding(horizontal = 12.dp), color = Pc.text); Pill("Pending", Pc.warn, Color(0xFF2B2110))
             } }
         }
+        item { TrustedNetworksWarning() }
         item { CountHeader("Nearby", nearby.size) }
         if (nearby.isEmpty()) item { Note("Looking for devices", "Other MegaLAN devices on this network will appear here.", Ic.wifi) }
         items(nearby, key = { "n" + it.id }) { p ->
@@ -415,7 +416,8 @@ private fun SettingsPage(savedName: String, rename: (String) -> Unit) {
 private fun ExtendedReachCard() {
     var how by rememberSaveable { mutableStateOf(false) }
     SettingsCard("Extended reach", Ic.swap, "Reach people who are not on your Wi-Fi") {
-        Toggle("settings", "network_relay", "Turn on Extended reach", default = false, detail = "Contacts you can only reach through other people show \u201cReachable via \u2026\u201d and get your private and group text messages through those devices.")
+        TrustedNetworksWarning()
+        Toggle("settings", "network_relay", "Turn on Extended reach", default = true, detail = "Contacts you can only reach through other people show \u201cReachable via \u2026\u201d and get your private and group text messages through those devices.")
         Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { how = !how }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("How it works", color = Pc.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium); Ico(if (how) Ic.chevronDown else Ic.chevronRight, Pc.accent, 18.dp)
         }
