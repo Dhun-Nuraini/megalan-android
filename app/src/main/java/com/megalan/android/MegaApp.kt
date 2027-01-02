@@ -10,7 +10,7 @@ import java.io.File
  */
 class MegaApp : Application() {
     override fun onCreate() {
-        super.onCreate()
+        super.onCreate(); Updates.init(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             Log.e("MegaLAN", "Uncaught on ${thread.name}", error)

@@ -145,7 +145,7 @@ fun UpdatePrompt() {
 
 @Composable
 fun UpdatesCard() {
-    val ctx = LocalContext.current; val tick = Updates.fileTick
+    val ctx = LocalContext.current; Updates.init(ctx); val tick = Updates.fileTick
     SettingsCard("App updates", Ic.download) {
         Text("This phone runs version ${Updates.versionName()} (${Updates.version()})", color = Pc.muted, fontSize = 13.sp)
         if (Updates.entries.isEmpty()) Text("You are up to date. When a phone nearby has a newer version, it shows up here and you can get it from that phone, no internet needed.", color = Pc.muted, fontSize = 12.sp)
