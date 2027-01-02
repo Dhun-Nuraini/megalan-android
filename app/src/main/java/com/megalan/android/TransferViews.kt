@@ -120,6 +120,7 @@ fun TransferCard(t: Transfer, chatName: String = "") {
     var details by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf(false) }
     var confirmInstall by remember { mutableStateOf(false) }
+    var confirmOpen by remember { mutableStateOf(false) }
     val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) { transfers()?.remove(t.id); transfers()?.send(t.chat, listOf(it), false) }
     }
@@ -127,13 +128,15 @@ fun TransferCard(t: Transfer, chatName: String = "") {
     fun size(n: Long) = Formatter.formatShortFileSize(context, n)
     val failed = t.state in setOf("FAILED", "REJECTED", "CANCELLED")
     val fileUri = if (t.kind == "FILE") (if (t.out) t.source else t.saved).takeIf { it.isNotBlank() && (t.out || t.state == "COMPLETED") }?.let { Uri.parse(it) } else null
-    fun openIt() {
+    val risk = if (!t.out && t.kind == "FILE" && t.state == "COMPLETED") Risk.reason(t.name) else null
+    fun openNow() {
         val intent = if (t.kind == "FILE") {
             val uri = fileUri ?: return
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, context.contentResolver.getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } else if (t.state == "COMPLETED") Intent(DownloadManager.ACTION_VIEW_DOWNLOADS) else return
         runCatching { context.startActivity(intent) }
     }
+    fun openIt() { if (risk != null && t.kind == "FILE") confirmOpen = true else openNow() }
     fun shareIt() {
         val uri = fileUri ?: return
         val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "*/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -162,6 +165,7 @@ fun TransferCard(t: Transfer, chatName: String = "") {
                 Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(color)); Text(label, Modifier.padding(start = 6.dp), color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
             if (t.error.isNotEmpty()) Text(t.error, color = Pc.danger, fontSize = 12.sp)
+            if (risk != null) Text("\u26a0 Risky file. $risk. Only open it if you trust ${chatName.ifBlank { "the sender" }}.", color = Pc.warn, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             if (p != null) {
                 LinearProgressIndicator(progress = { if (p.total > 0) p.done.toFloat() / p.total else 1f }, Modifier.fillMaxWidth().padding(top = 8.dp).height(4.dp).clip(RoundedCornerShape(2.dp)), color = Pc.accent, trackColor = Pc.raised)
                 Text("${size(p.done)} of ${size(p.total)} · ${size(p.bytesPerSecond)}/s", color = Pc.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
@@ -193,9 +197,14 @@ fun TransferCard(t: Transfer, chatName: String = "") {
     }
     if (confirmInstall) AlertDialog(onDismissRequest = { confirmInstall = false }, containerColor = Pc.panel,
         title = { Text("Install this app?", color = Pc.text) },
-        text = { Text("${t.name.substringBeforeLast('.')} came from ${chatName.ifBlank { "a contact" }}. Only install apps from people you trust. Android will ask you to confirm.", color = Pc.muted) },
+        text = { Text((if (risk != null) "$risk. " else "") + "${t.name.substringBeforeLast('.')} came from ${chatName.ifBlank { "a contact" }}. Only install apps from people you trust. Android will ask you to confirm.", color = Pc.muted) },
         confirmButton = { TextButton({ confirmInstall = false; fileUri?.let { AppShare.install(context, it, t.name) } }) { Text("Install", color = Pc.accent) } },
         dismissButton = { TextButton({ confirmInstall = false }) { Text("Cancel", color = Pc.muted) } })
+    if (confirmOpen) AlertDialog(onDismissRequest = { confirmOpen = false }, containerColor = Pc.panel,
+        title = { Text("Open a risky file?", color = Pc.text) },
+        text = { Text("${risk ?: ""}. Only open it if you trust ${chatName.ifBlank { "the sender" }}.", color = Pc.muted) },
+        confirmButton = { TextButton({ confirmOpen = false; openNow() }) { Text("Open anyway", color = Pc.warn) } },
+        dismissButton = { TextButton({ confirmOpen = false }) { Text("Cancel", color = Pc.accent) } })
     if (forwarding) ChatPickerDialog(Store.get(context), "Forward to", { forwarding = false }) { chat -> fileUri?.let { transfers()?.send(chat, listOf(it), false) } }
     if (details) {
         val kind = if (t.kind == "FILE") (context.contentResolver.getType(fileUri ?: Uri.EMPTY) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(t.name.substringAfterLast('.', "").lowercase()) ?: "File") else "Folder"
